@@ -243,6 +243,24 @@ const loud = () => { console.log = realLog; };
     const cr = await client.writeRider(P.factoryRider());
     check('browser client: rider write + readback ok', cr.ok === true, JSON.stringify(cr));
 
+    // A cached UI may send an old, CRC-valid object with LS enabled.
+    // Check actual transmitted bytes after the server's last-chance sanitization.
+    for (const bit15 of [0, 0x8000]) {
+        fw.capsBits = P.CAP_MODEL | P.CAP_MODEL_WRITABLE | P.CAP_RIDER | P.CAP_RIDER_HOLD | bit15;
+        await send('V3M_CAPS');
+        const stale = P.encodeRiderWrite(rider);
+        stale[11] |= 0x80; stale[22] |= 0x08; seal(stale);
+        fw.tx.length = 0;
+        const wr = await send(`V3M_WRITE:${P.toHex(stale)}`);
+        const sent = fw.tx.filter((f) => f.op >= 4 && f.op <= 6).flatMap((f) => f.data);
+        const expected = [...P.encodeRiderWrite(rider)];
+        check(`CAPS ${bit15}: stale LS request sanitized on CAN`, wr.ok === true && JSON.stringify(sent) === JSON.stringify(expected), JSON.stringify(sent));
+        stale[24] ^= 1;
+        fw.tx.length = 0;
+        const bad = await send(`V3M_WRITE:${P.toHex(stale)}`);
+        check(`CAPS ${bit15}: corrupt stale object rejected before CAN`, bad.ok === false && bad.reason === 2 && fw.tx.length === 0);
+    }
+
     // ---- firmware without bit 8 / bit 11: nothing is written ----
     fw.capsBits = P.CAP_MODEL_EFFECTIVE; // no 8, 10, 11
     transport = createV3ConfigTransport(canbus, { frameDelayMs: 5 });

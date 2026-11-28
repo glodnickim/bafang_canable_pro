@@ -154,57 +154,41 @@ const throwsMsg = (name, fn, part) => {
     const lied = await liar.writeRider(edited);
     check('rider readback mismatch reported', lied.ok === false && /różni/.test(lied.text));
 
-    // ---- eVistDrive - kat niskich obrotow: object 5 flag bit 3, capability bit 15 ----
-    eq('angle LS absent from factory rider and 0.709 reply', ['angleLs' in rider, 'angleLs' in P.decodeRiderObject(wV2).rider], [false, false]);
-    for (const v of [false, true]) {
-        const wLs = P.encodeRiderWrite({ ...rider, angleLs: v });
-        eq(`angle LS ${v ? 1 : 0}: caps 11+12+13+15, flags ${v ? 15 : 7}`, [...wLs.slice(10, 14), wLs[22]], [0x00, 0xB8, 0, 0, v ? 15 : 7]);
-        eq(`angle LS ${v ? 1 : 0}: decode roundtrip keeps every flag`, P.decodeRiderObject(wLs).rider, { ...rider, angleLs: v });
-        const others = P.encodeRiderWrite({ ...rider, effortMap: false, holdModel: true, mapV2: false, angleLs: v });
-        eq(`angle LS ${v ? 1 : 0}: other bits preserved`, others[22], 0x02 | (v ? 0x08 : 0));
-    }
-    eq('riders differ only by angleLs', P.ridersEqual({ ...rider, angleLs: false }, { ...rider, angleLs: true }), false);
-    check('angleLs must be boolean', P.validateRider({ ...rider, angleLs: 1 }).length > 0);
-    throwsMsg('reserved flag bit 4 still rejected', () => P.decodeRiderObject(seal(Uint8Array.from(reply.map((v, i) => (i === 22 ? 0x13 : v))))), 'zarezerwowane');
-
+    // Retired LS experiment: no public field, no capability request, always clear flag 3.
     const HOLD = P.CAP_RIDER | P.CAP_RIDER_HOLD | P.CAP_RIDER_MAP_V2;
-    // Old firmware (0.709, no bit 15): no angleLs read, an angleLs write refused locally, plain write ok.
-    log = [];
-    const lsOldT = makeTransport(capsWith(HOLD), log);
-    let lsOldStored = Uint8Array.from(wV2); lsOldStored[9] = 3; seal(lsOldStored);
-    lsOldT.read = async (req) => { log.push(`read ${req.join('/')}`); return lsOldStored; };
-    lsOldT.write = async (obj) => { log.push(`write obj${obj[2]} ${obj.length}`); lsOldStored = Uint8Array.from(obj); lsOldStored[9] = 3; seal(lsOldStored); return { ok: true, generation: 4 }; };
-    const lsOld = P.createModelClient(lsOldT);
-    await lsOld.discover();
-    check('no bit 15: caps angleLs false', lsOld.capabilities.angleLs === false);
-    // 0.729 can return a previously saved flag despite not advertising the capability.
-    lsOldStored[22] |= P.RIDER_FLAG_ANGLE_LS; seal(lsOldStored);
-    check('no bit 15: raw decoder ignores stale flag 3', !('angleLs' in P.decodeRiderObject(lsOldStored).rider));
-    lsOldStored[11] |= 0x80; seal(lsOldStored);
-    check('no bit 15 in discovered CAPS: ignores even inconsistent object header', !('angleLs' in (await lsOld.readRider()).rider));
-    lsOldStored[11] &= 0x7f; seal(lsOldStored);
-    const lsOldRead = await lsOld.readRider();
-    check('no bit 15: rider read has no angleLs', !('angleLs' in lsOldRead.rider));
-    const lsRefused = await lsOld.writeRider({ ...lsOldRead.rider, angleLs: true });
-    check('no bit 15: angle LS write refused, nothing sent', lsRefused.ok === false && /bit/.test(lsRefused.text) && !log.some((l) => l.startsWith('write obj5')), JSON.stringify(lsRefused));
-    const lsOldOk = await lsOld.writeRider({ ...lsOldRead.rider, riderStrengthX10kg: 410 });
-    check('no bit 15: plain write without bit 15 / flag 3', lsOldOk.ok === true && (lsOldStored[11] & 0x80) === 0 && (lsOldStored[22] & 0x08) === 0, JSON.stringify(lsOldOk));
-
-    // New firmware (bit 15): read 0/1, write 0/1 with readback, the other flags kept.
-    for (const start of [false, true]) {
-        log = [];
-        const lsT = makeTransport(capsWith(HOLD | P.CAP_ANGLE_LS), log);
-        let lsStored = P.encodeRiderWrite({ ...rider, effortMap: false, angleLs: start }); lsStored[9] = 3; seal(lsStored);
-        lsT.read = async (req) => { log.push(`read ${req.join('/')}`); return lsStored; };
-        lsT.write = async (obj) => { log.push(`write obj${obj[2]} ${obj.length}`); lsStored = Uint8Array.from(obj); lsStored[9] = 3; seal(lsStored); return { ok: true, generation: 5 }; };
-        const lsC = P.createModelClient(lsT);
-        await lsC.discover();
-        const got = await lsC.readRider();
-        check(`bit 15: read angleLs ${start ? 1 : 0}`, got.rider.angleLs === start && got.rider.effortMap === false && got.rider.mapV2 === true);
-        const res = await lsC.writeRider({ ...got.rider, angleLs: !start });
-        check(`bit 15: write angleLs ${start ? 0 : 1} + readback ok`, res.ok === true && log.includes('read 5/0/3/0'), JSON.stringify(res));
-        check(`bit 15: written flags ${start ? 6 : 14}, bit 15 announced`, lsStored[22] === (start ? 0x06 : 0x0E) && (lsStored[11] & 0x80) !== 0);
+    for (const advertised of [0, 0x8000]) {
+        const caps = HOLD | advertised;
+        check(`CAPS ${advertised}: retired LS is not exposed`, !('angleLs' in P.parseCaps(capsWith(caps))));
+        for (const storedBit of [0, 0x08]) {
+            let stored = P.encodeRiderWrite(rider);
+            stored[11] |= advertised >> 8; stored[22] |= storedBit; stored[9] = 3; seal(stored);
+            eq(`CAPS ${advertised}, saved flag ${storedBit}: decoder ignores LS`, P.decodeRiderObject(stored).rider, rider);
+            let sent = null;
+            const client = P.createModelClient({
+                async caps() { return capsWith(caps); },
+                async read() { return stored; },
+                async write(obj) {
+                    sent = Uint8Array.from(obj); stored = Uint8Array.from(obj);
+                    stored[9] = 3; seal(stored);
+                    return { ok: true, generation: 4 };
+                },
+            });
+            await client.discover();
+            const got = await client.readRider();
+            eq(`CAPS ${advertised}, saved flag ${storedBit}: client read ignores LS`, got.rider, rider);
+            const edited = { ...got.rider, riderStrengthX10kg: 410, angleLs: true };
+            const result = await client.writeRider(edited);
+            check(`CAPS ${advertised}, saved flag ${storedBit}: stale LS input cannot block other edits`, result.ok === true && sent !== null, JSON.stringify(result));
+            check(`CAPS ${advertised}, saved flag ${storedBit}: wire clears bit 3 and bit 15, other bits unchanged`, sent && sent[22] === 7 && (sent[11] & 0x80) === 0);
+        }
     }
+    for (const v of [true, false, 1]) {
+        const w = P.encodeRiderWrite({ ...rider, effortMap: false, mapV2: false, angleLs: v }, { requiredCaps: HOLD | 0x8000 });
+        check(`stale angleLs=${v}: encoder strips bit 15 and flag 3 even with explicit requiredCaps`, w[22] === 2 && (w[11] & 0x80) === 0);
+        check(`stale angleLs=${v}: CRC valid`, P.crc16(w, 24) === (w[24] | (w[25] << 8)));
+    }
+    check('retired LS does not affect rider equality', P.ridersEqual({ ...rider, angleLs: false }, { ...rider, angleLs: true }));
+    throwsMsg('reserved flag bit 4 still rejected', () => P.decodeRiderObject(seal(Uint8Array.from(reply.map((v, i) => (i === 22 ? 0x13 : v))))), 'zarezerwowane');
 
     // Old firmware (bit 11 without bit 12): legacy read, hold-layout write refused locally, legacy write ok.
     log = [];

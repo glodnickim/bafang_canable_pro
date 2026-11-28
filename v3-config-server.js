@@ -149,6 +149,15 @@ function createV3ConfigTransport(canbus, {
                 if (caps === null) return refused('brak odpowiedzi CAPS: zapis zablokowany');
                 if (data[2] === 4 && !((caps & CAP_MODEL) && (caps & CAP_MODEL_WRITABLE))) return refused('firmware nie zgłasza zapisu modelu (bit 8/10): zapis zablokowany');
                 if (data[2] === 5 && !(caps & CAP_RIDER)) return refused('firmware nie zgłasza obiektu 5 (bit 11): zapis zablokowany');
+                // A stale UI or direct V3M_WRITE may still send the retired LS experiment.
+                // Only reseal a valid object 5: never turn a corrupt input into a valid write.
+                if (data[2] === 5 && data.length === 26 && ((data[11] & 0x80) || (data[22] & 0x08))) {
+                    if ((data[24] | (data[25] << 8)) !== crc16(data, 24)) return { ok: false, reason: 2, index: 0 };
+                    data[11] &= 0x7F; // required capability 15
+                    data[22] &= 0xF7; // rider flag 3
+                    const crc = crc16(data, 24);
+                    data[24] = crc & 0xFF; data[25] = crc >> 8;
+                }
                 const pending = rm().pendingAckRequests?.[TARGET]?.[CMD_BLOCK.canCommandCode]?.[CMD_BLOCK.canCommandSubCode];
                 if (pending) return { ok: false, reason: REASON_BUSY, index: 0, error: 'inne żądanie 0x6036 w toku' };
 
