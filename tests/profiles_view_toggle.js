@@ -295,15 +295,23 @@ mod.registerHooks({
     const ls = () => byId('evdV3AngleLs');
     const lsRow = () => ls().closestClass('evd-v3-row');
     check('old firmware (no bit 15): angle LS visible, greyed, off', ls() && ls().disabled && !ls().checked && /brak bitu 15/.test(lsRow().textContent));
-    check('angle LS hint text', lsRow().all(() => true).some((n) => (n.getAttribute('data-help') || '').includes('Nowy sposób liczenia kąta przy ruszaniu. Wył. = jak 0.709. Zmiana działa na postoju.')));
-    check('angle LS: requested, active after stop (no DIAG claim)', /aktywne po zatrzymaniu/.test(lsRow().textContent));
+    for (const view of ['simple', 'advanced']) {
+        panel.setProfilesView(view);
+        check(`no bit 15: ${view} shows fixed 0.709 angle`, ls().disabled && !ls().checked
+            && lsRow().classList.contains('is-preview') && lsRow().textContent.includes('Firmware ≥ 0.729: kąt zawsze jak w 0.709')
+            && !/aktywne po zatrzymaniu/.test(lsRow().textContent));
+        ls().checked = true; ls().dispatch('change');
+        check(`no bit 15: ${view} ignores synthetic change`, !('angleLs' in panel._modelForTests.rider)
+            && !panel.pendingChanges().some((t) => t.includes('Kąt niskich obrotów')));
+    }
     const savedRider = { ...panel._modelForTests.rider };
     panel._modelForTests.caps.angleLs = true;
     for (const v of [false, true]) {
         panel._modelForTests.rider = { ...savedRider, angleLs: v };
         panel._modelForTests.riderBaseline = { ...savedRider, angleLs: v };
         panel.renderPanel();
-        check(`new firmware: angle LS read ${v ? 1 : 0} shown, writable`, !ls().disabled && ls().checked === v);
+        check(`bit 15: angle LS read ${v ? 1 : 0} shown, writable`, !ls().disabled && ls().checked === v
+            && /aktywne po zatrzymaniu/.test(lsRow().textContent) && !/Firmware ≥ 0.729/.test(lsRow().textContent));
     }
     panel.setProfilesView('simple');
     check('simple: angle LS writable with bit 15, shows read value', !ls().disabled && ls().checked === true && /Zmiana działa na postoju/.test(byId('evdV3AngleSimple').all(() => true).map((n) => n.getAttribute('data-help') || '').join('')));

@@ -177,6 +177,12 @@ const throwsMsg = (name, fn, part) => {
     const lsOld = P.createModelClient(lsOldT);
     await lsOld.discover();
     check('no bit 15: caps angleLs false', lsOld.capabilities.angleLs === false);
+    // 0.729 can return a previously saved flag despite not advertising the capability.
+    lsOldStored[22] |= P.RIDER_FLAG_ANGLE_LS; seal(lsOldStored);
+    check('no bit 15: raw decoder ignores stale flag 3', !('angleLs' in P.decodeRiderObject(lsOldStored).rider));
+    lsOldStored[11] |= 0x80; seal(lsOldStored);
+    check('no bit 15 in discovered CAPS: ignores even inconsistent object header', !('angleLs' in (await lsOld.readRider()).rider));
+    lsOldStored[11] &= 0x7f; seal(lsOldStored);
     const lsOldRead = await lsOld.readRider();
     check('no bit 15: rider read has no angleLs', !('angleLs' in lsOldRead.rider));
     const lsRefused = await lsOld.writeRider({ ...lsOldRead.rider, angleLs: true });

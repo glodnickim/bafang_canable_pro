@@ -764,13 +764,19 @@ function riderChart(kind, r) {
 function angleLsRow(afterChange) {
     const read = !!model.riderBaseline;
     const supported = !!model.caps?.rider && !!model.caps?.angleLs && !model.rider.legacy;
+    const unavailable = model.caps && !model.caps.angleLs;
+    const description = unavailable
+        ? 'Firmware ≥ 0.729: kąt zawsze jak w 0.709 (brak bitu 15).'
+        : 'Nowy sposób liczenia kąta przy ruszaniu. Wył. = jak 0.709. Zmiana działa na postoju.';
     const row = checkRow('evdV3AngleLs', 'eVistDrive — kąt niskich obrotów', read && supported ? model.rider.angleLs === true : false,
-        'Nowy sposób liczenia kąta przy ruszaniu. Wył. = jak 0.709. Zmiana działa na postoju.',
-        (v) => { model.rider.angleLs = v; afterChange(); });
+        description,
+        (v) => {
+            if (!model.riderBaseline || !model.caps?.rider || !model.caps.angleLs || model.rider.legacy) return;
+            model.rider.angleLs = v; afterChange();
+        });
     row.classList.add('evd-rider-toggle');
-    row.append(node('div', 'evd-v3-effective', 'Kąt LS · zapisane = żądane, aktywne po zatrzymaniu'), node('div', 'evd-v3-effective', 'wyłączone: jak 0.709'));
-    if (!read || !supported) lockPreview(row, '');
-    if (read && !supported && !model.rider.legacy) row.appendChild(node('div', 'evd-v3-oneline evd-v3-muted', 'Ten firmware nie ma tej opcji (brak bitu 15).'));
+    if (supported) row.append(node('div', 'evd-v3-effective', 'Kąt LS · zapisane = żądane, aktywne po zatrzymaniu'), node('div', 'evd-v3-effective', 'wyłączone: jak 0.709'));
+    if (!read || !supported) lockPreview(row, unavailable ? description : 'Odczytaj ustawienia z roweru, aby sprawdzić dostępność.');
     return row;
 }
 

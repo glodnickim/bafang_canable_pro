@@ -581,7 +581,7 @@ export function decodeModelObject(bytes) {
 
 /** Decode an object 5 reply (26 B). holdLayout = the firmware announced capability bit 12; without
  *  it the reply is the C1 layout (legacy rider). Reserved bits / bytes set = defect. */
-export function decodeRiderObject(bytes, { holdLayout = true } = {}) {
+export function decodeRiderObject(bytes, { holdLayout = true, angleLsSupported } = {}) {
     const totalLen = checkHeader(bytes, OBJECT_RIDER, 'rowerzysty');
     if (bytes[3] !== RIDER_SCHEMA_VERSION) throw new Error(`nieznana wersja obiektu 5: ${bytes[3]}`);
     if (totalLen !== RIDER_LEN || bytes[6] !== 0 || bytes[7] !== 1 || bytes[8] !== RIDER_STRIDE) throw new Error('zły nagłówek obiektu 5');
@@ -606,8 +606,9 @@ export function decodeRiderObject(bytes, { holdLayout = true } = {}) {
     };
     // Map v2 exists only on firmware announcing capability bit 13 (or reporting the bit itself).
     if ((caps & CAP_RIDER_MAP_V2) !== 0 || (flags & RIDER_FLAG_MAP_V2) !== 0) rider.mapV2 = (flags & RIDER_FLAG_MAP_V2) !== 0;
-    // Low-speed angle: the requested (saved) value, not the applied state (that is DIAG schema 8 page 15).
-    if ((caps & CAP_ANGLE_LS) !== 0 || (flags & RIDER_FLAG_ANGLE_LS) !== 0) rider.angleLs = (flags & RIDER_FLAG_ANGLE_LS) !== 0;
+    // CAPS is authoritative: firmware >= 0.729 can still return a saved flag but ignores it.
+    // Without separately discovered CAPS, use the object header, never the stored flag alone.
+    if (angleLsSupported ?? ((caps & CAP_ANGLE_LS) !== 0)) rider.angleLs = (flags & RIDER_FLAG_ANGLE_LS) !== 0;
     const errors = validateRider(rider);
     if (errors.length) throw new Error(`Obiekt 5 w odpowiedzi jest niepoprawny: ${errors.join('; ')}`);
     return { view: bytes[9], rider, caps, generation: u16(bytes, 14) };
@@ -734,7 +735,7 @@ export function createModelClient(transport) {
         },
         async readRider(view = VIEW.CONFIGURED) {
             if (!caps?.rider) throw new Error('Firmware nie obsługuje ustawień rowerzysty (obiekt 5)');
-            return decodeRiderObject(await transport.read(buildReadRequest(0, view, OBJECT_RIDER)), { holdLayout: !!caps.riderHold });
+            return decodeRiderObject(await transport.read(buildReadRequest(0, view, OBJECT_RIDER)), { holdLayout: !!caps.riderHold, angleLsSupported: caps.angleLs });
         },
         async writeRider(rider, { baseGeneration = 0xFFFF } = {}) {
             const blocked = blockedRider();
