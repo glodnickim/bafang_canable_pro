@@ -139,7 +139,7 @@ export const RIDER_FLAG_ANGLE_LS = 0x08;
 /** Firmware PH_CURRENT_MAX: the Iq scale the minimum percentages refer to. */
 export const PHASE_CURRENT_MAX_IQ = 700;
 export const RIDER_LIMITS = Object.freeze({
-    strengthMin: 100, strengthMax: 600, iqMinMax: 120, tHoldMin: 5, tHoldMax: 40,
+    strengthMin: 100, strengthMax: 1350,   /* T0 CLU/100 x10: 1350 = ~50 kg real (165 mm), firmware 0.754+ */ iqMinMax: 120, tHoldMin: 5, tHoldMax: 40,
 });
 /** Hold model cadence points: Iq_min low at <= 30 rpm, high at >= 60 rpm, linear in between. */
 export const HOLD_RPM_LOW = 30;
@@ -158,7 +158,7 @@ export function factoryLegacyRider() {
 export function validateRider(rider) {
     const errors = [];
     const intIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
-    if (!intIn(rider?.riderStrengthX10kg, RIDER_LIMITS.strengthMin, RIDER_LIMITS.strengthMax)) errors.push('Siła rowerzysty: 10,0..60,0 kg');
+    if (!intIn(rider?.riderStrengthX10kg, RIDER_LIMITS.strengthMin, RIDER_LIMITS.strengthMax)) errors.push('Twoja siła: ok. 10–50 kg (wartość 100..1350)');
     if (rider?.legacy) {
         if (!intIn(rider.lowAssistOffIq, 0, 200) || !intIn(rider.lowAssistOnIq, rider.lowAssistOffIq ?? 0, 250)) errors.push('C1 Iq_off/Iq_on poza zakresem starego firmware');
         if (typeof rider.effortMap !== 'boolean') errors.push('Mapa wysiłku: wł./wył.');
