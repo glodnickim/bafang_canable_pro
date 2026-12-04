@@ -740,10 +740,10 @@ function riderChart(kind, r) {
     }
     function update() {
         if (kind === 'strength') {
-            const kgAt = (cad) => P.ctrlKgToKg(P.tMaxKg(cad, r.riderStrengthX10kg / 10));
-            const pts = [0, 30, 60, 90, 120, 150].map((cad) => [cad / 150 * 192 + 4, 55 - kgAt(cad) / 30 * 50]);
+            const kgAt = (cad) => P.tMaxKg(cad, r.riderStrengthX10kg / 10);   /* factory scale, 60 = full sensor */
+            const pts = [0, 30, 60, 90, 120, 150].map((cad) => [cad / 150 * 192 + 4, 55 - kgAt(cad) / 60 * 50]);
             path.setAttribute('d', pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' '));
-            marks.forEach(([cad, dot]) => dot.setAttribute('cy', 55 - kgAt(cad) / 30 * 50));
+            marks.forEach(([cad, dot]) => dot.setAttribute('cy', 55 - kgAt(cad) / 60 * 50));
         } else if (kind === 'minimum') {
             const y = (iq) => 55 - iq / P.RIDER_LIMITS.iqMinMax * 48;
             path.setAttribute('d', `M4,${y(r.iqMinLow)} L68,${y(r.iqMinLow)} L132,${y(r.iqMinHigh)} L196,${y(r.iqMinHigh)}`);
@@ -815,9 +815,9 @@ function riderSection() {
     grid.appendChild(toggle('evdV3MapV2', 'Nowa mapa nacisku (zalecane)', 'Mapa v2 · firmware 0.709+', read ? r.mapV2 === true : true,
         'Mniej asysty przy lekkim nacisku, mocne szczyty dają więcej, pełny nacisk sięga pełnego prądu silnika. Wyłączona: stara krzywa (maks. 65% prądu przy Asyście domyślnej).',
         'wyłączona: stara krzywa, sufit 65%', !read || !mapV2Supported, (v) => { r.mapV2 = v; model.levels.forEach((_, i) => refreshWarnings(i)); }));
-    grid.appendChild(slider({ id: 'evdV3RiderStrength', label: 'Twoja siła (kg)', technical: 'nacisk na pedał do pełnej asysty przy stojącej korbie',
-        help: 'Prawdziwe kg na pedale (tabela czujnika). Większa wartość wymaga mocniejszego nacisku do pełnej asysty; z kadencją próg maleje. Najwyżej ok. 26 kg = granica czujnika.', min: P.RIDER_LIMITS.strengthMin / 10, max: P.RIDER_LIMITS.strengthMax / 10, step: 0.5,
-        get: () => r.riderStrengthX10kg / 10, set: (v) => { r.riderStrengthX10kg = Math.round(v * 10); }, badge: (v) => `${fmtNum(P.ctrlKgToKg(v), 1)} kg`, kind: 'strength', disabled: !read || !supported }));
+    grid.appendChild(slider({ id: 'evdV3RiderStrength', label: 'Twoja siła (skala fabryczna)', technical: 'skala Bafang 10–60 · 60 = pełny zakres czujnika',
+        help: 'Ta sama skala co w fabrycznym firmware (opisana jako kg). Pełna asysta przy tym nacisku. 60 = trzeba wcisnąć cały zakres czujnika (osoba ciężka, mocna). Mniej, np. 20–30 = pełna asysta przy lżejszym nacisku (osoba lekka). Z kadencją próg maleje.', min: P.RIDER_LIMITS.strengthMin / 10, max: P.RIDER_LIMITS.strengthMax / 10, step: 0.5,
+        get: () => r.riderStrengthX10kg / 10, set: (v) => { r.riderStrengthX10kg = Math.round(v * 10); }, badge: (v) => `${Math.round(v * 100 / 60)} % zakresu czujnika`, kind: 'strength', disabled: !read || !supported }));
     grid.appendChild(toggle('evdV3HoldModel', 'Bez terkotu: stałe minimum + szybkie wyłączenie', 'Minimum asysty', hold.holdModel,
         'Po starcie utrzymuje minimum prądu i szybko wyłącza asystę po braku nacisku. Limity i hamulec nadal działają.',
         'wyłączone: brak minimum i szybkiego wyłączenia', !read || !holdSupported, (v) => { hold.holdModel = v; }));
