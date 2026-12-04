@@ -713,11 +713,11 @@ function setWalkStatus(text, isError = false) {
 // FW-130: wa_current_pct 30 -> 25 (BANK_WA_CURRENT_DEFAULT; 25 % resolves to the firmware's hard
 // WA ceiling, i.e. the most force a walk gets), and wa_target_rpm 18 -> 30: 20 was below the
 // firmware minimum anyway, and 30 is the value confirmed on the bike (at 20 the motor cannot
-// reach target under load and runs rough). Firmware minimum is and always was 20.
-// what BANK_WA_TARGET_RPM_MIN has always been — 18 and 19 were silently repaired to 20 by firmware.
+// reach target under load and runs rough). (Historical: older firmware minimum was 20.)
+// NW-07 (Walk x2): firmware default is now 60 RPM (WALK_ASSIST_RPM_DEFAULT) and the range 10..60.
 const WALK_FIELD_PLACEHOLDERS = [
-    { wa_current_pct: 25, wa_target_rpm: 30, wa_latch_after_release: false, wa_latch_timeout_s: 30, wa_cutoff_kmh: 7 },
-    { wa_current_pct: 25, wa_target_rpm: 30, wa_latch_after_release: false, wa_latch_timeout_s: 30, wa_cutoff_kmh: 7 },
+    { wa_current_pct: 25, wa_target_rpm: 60, wa_latch_after_release: false, wa_latch_timeout_s: 30, wa_cutoff_kmh: 7 },
+    { wa_current_pct: 25, wa_target_rpm: 60, wa_latch_after_release: false, wa_latch_timeout_s: 30, wa_cutoff_kmh: 7 },
 ];
 
 function renderWalkActiveSummary() {
@@ -766,9 +766,9 @@ function renderWalkFields() {
             help: 'How hard Walk Assist may push, as a percentage of the motor\'s phase-current ceiling. This is the strength control, not a speed: the speed comes from "Walk chainring speed" below. Default 25%, which already reaches the firmware\'s own absolute Walk Assist ceiling — every value from about 23% up gives exactly the same force, so this setting only has room to go DOWN from the default. Getting more force than this needs a firmware change, not a bigger number here.',
         });
         createField(container, bank, {
-            key: 'wa_target_rpm', label: 'Walk chainring speed', unit: 'RPM', min: 20, max: 60, step: 1,
+            key: 'wa_target_rpm', label: 'Walk chainring speed', unit: 'RPM', min: 10, max: 60, step: 1,
             onChange: renderWalkActiveSummary,
-            help: 'Target CHAINRING speed Walk Assist tries to hold (the crank/chainring shaft, not the wheel) — bike walking speed then depends on the gear you\'re in, same as normal pedalling. Range is deliberately narrow (20-60 RPM) to keep this at a safe walking pace. The controller holds this speed by easing the current off as the chainring approaches it, so the actual pace sits a little above the number when the going is easy and a little below it on a slope.',
+            help: 'Target CHAINRING speed Walk Assist tries to hold (the crank/chainring shaft, not the wheel) — bike walking speed then depends on the gear you\'re in, same as normal pedalling. Range 10-60 RPM (default 60) keeps this at a walking pace. The controller holds this speed by easing the current off as the chainring approaches it, so the actual pace sits a little above the number when the going is easy and a little below it on a slope.',
         });
         createField(container, bank, {
             key: 'wa_cutoff_kmh', label: 'Cut-off speed', unit: 'km/h', min: 1, max: 25.5, step: 0.1,

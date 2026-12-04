@@ -164,6 +164,20 @@ const other = roundTrip(bank(4, [reference, level({}), level({}), level({}), lev
         `field ${key} changed across the round trip: ${reference[key]} -> ${other.parsed.levels[0][key]}`);
 });
 
+// --- NW-07: Walk chainring target 10..60 RPM round-trips, out of range clamps; byte 12 untouched ---
+[10, 17, 18, 30, 60].forEach((rpm) => {
+    const rt = roundTrip(Object.assign(bank(5, curveLevels), { wa_target_rpm: rpm }));
+    check(rt.bytes[9] === rpm, `Walk ${rpm} RPM must be written as is (got ${rt.bytes[9]})`);
+    check(rt.parsed.wa_target_rpm === rpm, `Walk ${rpm} RPM must read back (got ${rt.parsed.wa_target_rpm})`);
+});
+check(roundTrip(Object.assign(bank(5, curveLevels), { wa_target_rpm: 5 })).bytes[9] === 10, 'Walk below 10 clamps to 10');
+check(roundTrip(Object.assign(bank(5, curveLevels), { wa_target_rpm: 90 })).bytes[9] === 60, 'Walk above 60 clamps to 60');
+check(roundTrip(Object.assign(bank(5, curveLevels), { wa_target_rpm: undefined })).bytes[9] === 60, 'missing Walk target defaults to 60');
+{
+    const flagged = roundTrip(Object.assign(bank(5, curveLevels), { cadence_comp_enabled: true }));
+    check(flagged.bytes[12] === 1 && roundTrip(flagged.parsed).bytes[12] === 1, 'byte 12 bit0 (Walk60 flag) must survive two round trips');
+}
+
 // --- corrupted blobs are still rejected ---
 const broken = v4.bytes.slice();
 broken[20] ^= 0xFF;

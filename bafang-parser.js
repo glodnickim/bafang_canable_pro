@@ -456,10 +456,13 @@ class BafangCanControllerParser {
             bank_schema_version: version,
             wa_cutoff_kmh: waCutoffRaw >= 10 ? waCutoffRaw / 10 : 7,
             wa_current_pct: version >= 2 && d[8] >= 1 && d[8] <= 100 ? d[8] : 30,
-            wa_target_rpm: version >= 2 && d[9] >= 18 && d[9] <= 60 ? d[9] : 18,
+            wa_target_rpm: version >= 2 && d[9] >= 10 && d[9] <= 60 ? d[9] : 60, // NW-07: firmware WALK_ASSIST_RPM 10..60, default 60
             wa_latch_after_release: version >= 3 && d[10] !== 0,
             wa_latch_timeout_s: version >= 3 && d[11] >= 1 && d[11] <= 120 ? d[11] : 30,
-            cadence_comp_enabled: version >= 5 && d[12] !== 0, // FW-057, off on older firmware
+            // Byte 12: FW-057 cadence comp on old firmware; since Walk x2 the firmware writes bit0 =
+            // BANK_HDR_FLAG_WALK60 (bank already migrated to the 60 RPM default). The key name is kept
+            // so the byte round-trips unchanged; it is not shown in the UI.
+            cadence_comp_enabled: version >= 5 && d[12] !== 0,
             levels,
         };
     }

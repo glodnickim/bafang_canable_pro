@@ -918,7 +918,7 @@ class CanBusService extends EventEmitter {
         d[6] = bankObj.active_bank ?? 0;
         d[7] = Math.round(Math.max(10, Math.min(255, (bankObj.wa_cutoff_kmh ?? 7) * 10)));
         d[8] = Math.round(Math.max(1, Math.min(100, bankObj.wa_current_pct ?? 30)));
-        d[9] = Math.round(Math.max(18, Math.min(60, bankObj.wa_target_rpm ?? 18)));
+        d[9] = Math.round(Math.max(10, Math.min(60, bankObj.wa_target_rpm ?? 60))); // NW-07: firmware 10..60
         d[10] = bankObj.wa_latch_after_release ? 1 : 0;
         d[11] = Math.round(Math.max(1, Math.min(120, bankObj.wa_latch_timeout_s ?? 30)));
         if (version >= 5) d[12] = bankObj.cadence_comp_enabled ? 1 : 0; // FW-057
