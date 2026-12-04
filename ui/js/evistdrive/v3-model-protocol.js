@@ -53,6 +53,9 @@ export const CAP_ASSIST_800 = 1 << 14;
  *  (standstill), so a value written while riding is requested, not yet active. */
 export const CAP_ANGLE_LS = 1 << 15;
 export const CAP_CARRY_V2 = 1 << 16;
+/** Firmware 0.756+: T0 (rider strength) up to 1350 = ~50 kg real at the 165 mm crank and the full
+ *  sensor range in V3 (TQ01/TQ02). Without the bit the firmware refuses T0 > 600. */
+export const CAP_RIDER_STRENGTH_WIDE = 1 << 17;
 /** Predicted carry strength, duration and distance for the advertised firmware. */
 export function carryLimits(level, carryV2) {
     if (level.carry === 0) return { pct: 0, s: 0, m: 0 };
@@ -139,7 +142,7 @@ export const RIDER_FLAG_ANGLE_LS = 0x08;
 /** Firmware PH_CURRENT_MAX: the Iq scale the minimum percentages refer to. */
 export const PHASE_CURRENT_MAX_IQ = 700;
 export const RIDER_LIMITS = Object.freeze({
-    strengthMin: 100, strengthMax: 1350,   /* T0 CLU/100 x10: 1350 = ~50 kg real (165 mm), firmware 0.754+ */ iqMinMax: 120, tHoldMin: 5, tHoldMax: 40,
+    strengthMin: 100, strengthMax: 1350, strengthMaxOld: 600,   /* T0 CLU/100 x10: 1350 = ~50 kg real (165 mm) only with CAP_RIDER_STRENGTH_WIDE; 600 = ~26 kg */ iqMinMax: 120, tHoldMin: 5, tHoldMax: 40,
 });
 /** Hold model cadence points: Iq_min low at <= 30 rpm, high at >= 60 rpm, linear in between. */
 export const HOLD_RPM_LOW = 30;
@@ -158,7 +161,8 @@ export function factoryLegacyRider() {
 export function validateRider(rider) {
     const errors = [];
     const intIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
-    if (!intIn(rider?.riderStrengthX10kg, RIDER_LIMITS.strengthMin, RIDER_LIMITS.strengthMax)) errors.push('Twoja siła: ok. 10–50 kg (wartość 100..1350)');
+    const strengthMax = rider?.strengthWide ? RIDER_LIMITS.strengthMax : RIDER_LIMITS.strengthMaxOld;
+    if (!intIn(rider?.riderStrengthX10kg, RIDER_LIMITS.strengthMin, strengthMax)) errors.push(rider?.strengthWide ? 'Twoja siła: ok. 10–50 kg (wartość 100..1350)' : 'Twoja siła: ok. 10–26 kg (wartość 100..600; więcej wymaga nowszego firmware)');
     if (rider?.legacy) {
         if (!intIn(rider.lowAssistOffIq, 0, 200) || !intIn(rider.lowAssistOnIq, rider.lowAssistOffIq ?? 0, 250)) errors.push('C1 Iq_off/Iq_on poza zakresem starego firmware');
         if (typeof rider.effortMap !== 'boolean') errors.push('Mapa wysiłku: wł./wył.');
@@ -236,7 +240,8 @@ export function tMaxKg(cadenceRpm, t0Kg) {
 // (torque_input.h TORQUE_CTRL_*: 146 native -> 600 CLU, 1580 -> 8400). What the rider presses is
 // read from the measured kg table (TORQUE_CURVE_P*: 20 -> 3 kg, 185 -> 9.5 kg, 780 -> 20 kg,
 // extrapolated above). Both meet in the sensor's native delta, as torque_input_centikg_to_ctrl().
-// REVIEW-EVD-V3-PRESSURE-AGENT2-20261118: T0 30 = 16.6 kg, 60 = 26.3 kg (= sensor saturation).
+// REVIEW-EVD-V3-PRESSURE-AGENT2-20261118: T0 30 = 16.6 kg, 60 = 26.3 kg (old V3 EB74 ceiling, not the
+// sensor end; TQ01/TQ02 lifted it). Above 20 kg the table is EXTRAPOLATED, not measured.
 const CTRL_BREAK = [146, 600], CTRL_HIGH = [1580, 8400];
 const KG_CURVE = [[0, 0], [20, 3], [185, 9.5], [780, 20]];
 function cluToNative(clu) {
@@ -608,6 +613,8 @@ export function decodeRiderObject(bytes, { holdLayout = true } = {}) {
     if ((caps & CAP_RIDER_MAP_V2) !== 0 || (flags & RIDER_FLAG_MAP_V2) !== 0) rider.mapV2 = (flags & RIDER_FLAG_MAP_V2) !== 0;
     // Low-speed angle: the requested (saved) value, not the applied state (that is DIAG schema 8 page 15).
     if ((caps & CAP_ANGLE_LS) !== 0 || (flags & RIDER_FLAG_ANGLE_LS) !== 0) rider.angleLs = (flags & RIDER_FLAG_ANGLE_LS) !== 0;
+    // Wide strength range only on firmware announcing bit 17 (not a wire field: validation only).
+    if ((caps & CAP_RIDER_STRENGTH_WIDE) !== 0) rider.strengthWide = true;
     const errors = validateRider(rider);
     if (errors.length) throw new Error(`Obiekt 5 w odpowiedzi jest niepoprawny: ${errors.join('; ')}`);
     return { view: bytes[9], rider, caps, generation: u16(bytes, 14) };

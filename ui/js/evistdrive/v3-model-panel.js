@@ -815,11 +815,11 @@ function riderSection() {
     grid.appendChild(toggle('evdV3MapV2', 'Nowa mapa nacisku (zalecane)', 'Mapa v2 · firmware 0.709+', read ? r.mapV2 === true : true,
         'Mniej asysty przy lekkim nacisku, mocne szczyty dają więcej, pełny nacisk sięga pełnego prądu silnika. Wyłączona: stara krzywa (maks. 65% prądu przy Asyście domyślnej).',
         'wyłączona: stara krzywa, sufit 65%', !read || !mapV2Supported, (v) => { r.mapV2 = v; model.levels.forEach((_, i) => refreshWarnings(i)); }));
-    grid.appendChild(slider({ id: 'evdV3RiderStrength', label: 'Twoja siła (kg)', technical: 'prawdziwe kg na pedale, korba 165 mm · 10–50 kg',
-        help: 'Nacisk na pedał (prawdziwe kg przy korbie 165 mm), przy którym jest pełna asysta. Osoba lekka: mniej, np. 15 kg. Osoba ciężka i mocna: do 50 kg = cały zakres czujnika. Przy wyższej kadencji próg maleje. Dawne ustawienie 60 to ok. 26 kg. Powyżej 26 kg wymaga firmware 0.754+.', min: 10.5, max: 50, step: 0.5,
+    grid.appendChild(slider({ id: 'evdV3RiderStrength', label: 'Twoja siła (kg)', technical: r.strengthWide ? 'prawdziwe kg na pedale, korba 165 mm · 10–50 kg' : 'prawdziwe kg na pedale, korba 165 mm · 10–26 kg (ten firmware)',
+        help: 'Nacisk na pedał (prawdziwe kg przy korbie 165 mm), przy którym jest pełna asysta: przy stojącej korbie i zakresie trybu 50; przy wyższej kadencji próg maleje, limity trybu nadal działają. Osoba lekka: mniej, np. 15 kg. Osoba ciężka i mocna: do ok. 50 kg. Dawne ustawienie 60 to ok. 26 kg. Powyżej 26 kg tylko firmware z szerokim zakresem (starszy pokazuje maks. 26 kg). Powyżej 20 kg wartości są wyliczone z trendu czujnika, nie zmierzone. Przed powrotem na starszy firmware ustaw ≤ 26 kg.', min: 10, max: r.strengthWide ? 50.5 : 26, step: 0.5,
         get: () => Math.round(P.ctrlKgToKg(r.riderStrengthX10kg / 10) * 2) / 2,
-        set: (v) => { r.riderStrengthX10kg = Math.min(P.RIDER_LIMITS.strengthMax, Math.max(P.RIDER_LIMITS.strengthMin, Math.round(P.kgToCtrlKg(v) * 10))); },
-        badge: () => `${Math.round(r.riderStrengthX10kg * 100 / P.RIDER_LIMITS.strengthMax)} % zakresu czujnika`, kind: 'strength', disabled: !read || !supported }));
+        set: (v) => { r.riderStrengthX10kg = Math.min(r.strengthWide ? P.RIDER_LIMITS.strengthMax : P.RIDER_LIMITS.strengthMaxOld, Math.max(P.RIDER_LIMITS.strengthMin, Math.round(P.kgToCtrlKg(v) * 10))); },
+        badge: () => `ustawienie ${r.riderStrengthX10kg / 10} (${Math.round(r.riderStrengthX10kg * 100 / P.RIDER_LIMITS.strengthMax)} % maks.)`, kind: 'strength', disabled: !read || !supported }));
     grid.appendChild(toggle('evdV3HoldModel', 'Bez terkotu: stałe minimum + szybkie wyłączenie', 'Minimum asysty', hold.holdModel,
         'Po starcie utrzymuje minimum prądu i szybko wyłącza asystę po braku nacisku. Limity i hamulec nadal działają.',
         'wyłączone: brak minimum i szybkiego wyłączenia', !read || !holdSupported, (v) => { hold.holdModel = v; }));

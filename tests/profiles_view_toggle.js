@@ -339,7 +339,7 @@ mod.registerHooks({
     check(`advanced holds every action (${required.length} checked)`, missing.length === 0, JSON.stringify(missing));
     const rider = byId('evdV3Rider');
     check('rider has four live SVG charts', rider.all((n) => n.tagName === 'SVG' && n.getAttribute('class') === 'evd-rider-chart').length === 4);
-    for (const [id, value, pathIndex] of [['evdV3RiderStrength', 45, 0], ['evdV3-iqMinLow', 20, 0], ['evdV3-iqMinHigh', 60, 0], ['evdV3HoldTime', 3, 1]]) {
+    for (const [id, value, pathIndex] of [['evdV3RiderStrength', 15, 0], ['evdV3-iqMinLow', 20, 0], ['evdV3-iqMinHigh', 60, 0], ['evdV3HoldTime', 3, 1]]) {
         const input = byId(id);
         const chart = input.parent.parent.all((n) => n.tagName === 'SVG')[0];
         const path = chart.all((n) => n.tagName === 'PATH')[pathIndex];

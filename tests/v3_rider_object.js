@@ -42,8 +42,11 @@ const throwsMsg = (name, fn, part) => {
 
     eq('valid factory rider', P.validateRider(rider), []);
     check('strength 99 rejected', P.validateRider({ ...rider, riderStrengthX10kg: 99 }).length > 0);
-    check('strength 1351 rejected', P.validateRider({ ...rider, riderStrengthX10kg: 1351 }).length > 0);
-    check('strength 1350 accepted (TQ01/02, ~50 kg real)', P.validateRider({ ...rider, riderStrengthX10kg: 1350 }).length === 0);
+    check('strength 601 rejected without the wide capability', P.validateRider({ ...rider, riderStrengthX10kg: 601 }).length > 0);
+    check('strength 600 accepted without the wide capability', P.validateRider({ ...rider, riderStrengthX10kg: 600 }).length === 0);
+    check('strength 1351 rejected (wide)', P.validateRider({ ...rider, strengthWide: true, riderStrengthX10kg: 1351 }).length > 0);
+    check('strength 1350 accepted (wide, TQ01/02, ~50 kg real)', P.validateRider({ ...rider, strengthWide: true, riderStrengthX10kg: 1350 }).length === 0);
+    eq('CAP_RIDER_STRENGTH_WIDE = bit 17', P.CAP_RIDER_STRENGTH_WIDE, 1 << 17);
     near('T0 1350 = ~50 kg real at 165 mm', P.ctrlKgToKg(135), 50.7, 0.3);
     check('Iq_min low 121 rejected', P.validateRider({ ...rider, iqMinLow: 121, iqMinHigh: 121 }).length > 0);
     check('Iq_min high below low rejected', P.validateRider({ ...rider, iqMinLow: 60, iqMinHigh: 55 }).length > 0);
