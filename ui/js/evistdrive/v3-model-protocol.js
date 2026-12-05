@@ -279,10 +279,14 @@ export function kgToCtrlKg(kg) {
 }
 
 /** e_full = e_full(mode) / 2^((range-50)/50): range above 50 -> full output at less effort. */
+/** FEEL-B2 table on firmware with capability bit 19: 1.0 for every mode, BOOST 3000/4096 (firmware
+ *  V3_BOOST_E_FULL_Q12, owner 2026-12-05: BOOST full power at ~3/4 of full effort). */
+export const BOOST_E_FULL_NEW = 3000 / 4096;
+export function fullEffortNew(modeId) { return modeId === 4 ? BOOST_E_FULL_NEW : 1; }
 export function effortFull(level) {
     const mode = MODES[level.mode];
     const range = Number.isInteger(level.range) && level.range <= 100 ? level.range : 50;
-    return mode ? (fullEffortRange && !legacyRange ? 1 : mode.eFull) / multiplier(range) : null;
+    return mode ? (fullEffortRange && !legacyRange ? fullEffortNew(mode.id) : mode.eFull) / multiplier(range) : null;
 }
 
 /** Firmware map v1 output full scale is V3_E2_FULL = 0.65 x P; map v2 (0.709+) reaches P. */

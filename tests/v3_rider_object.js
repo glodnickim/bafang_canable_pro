@@ -21,8 +21,9 @@ const throwsMsg = (name, fn, part) => {
     const seal = (b) => { const c = P.crc16(b, b.length - 2); b[b.length - 2] = c & 0xFF; b[b.length - 1] = c >> 8; return b; };
 
     const boost = P.factoryLevels()[4];
-    near('factory preview BOOST full effort', P.effortFull(boost), 1);
-    near('new range 100 halves BOOST', P.effortFull({ ...boost, range: 100 }), 0.5);
+    near('factory preview BOOST full effort (firmware V3_BOOST_E_FULL_Q12 3000)', P.effortFull(boost), 3000 / 4096);
+    near('new range 100 halves BOOST', P.effortFull({ ...boost, range: 100 }), 1500 / 4096);
+    near('factory preview SPORT+ full effort 1.0', P.effortFull(P.factoryLevels()[3]), 1);
     P.setLegacyRange(true);
     near('legacy flag restores BOOST', P.effortFull(boost), 0.6);
     P.setLegacyRange(false); P.setFullEffortRange(false);
