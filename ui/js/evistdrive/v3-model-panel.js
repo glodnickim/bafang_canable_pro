@@ -823,6 +823,13 @@ function riderSection() {
     grid.appendChild(toggle('evdV3HoldModel', 'Bez terkotu: stałe minimum + szybkie wyłączenie', 'Minimum asysty', hold.holdModel,
         'Po starcie utrzymuje minimum prądu i szybko wyłącza asystę po braku nacisku. Limity i hamulec nadal działają.',
         'wyłączone: brak minimum i szybkiego wyłączenia', !read || !holdSupported, (v) => { hold.holdModel = v; }));
+    const downgradeWarning = 'Włączenie tej opcji i powrót na firmware bez tej funkcji powoduje odrzucenie rekordu.';
+    grid.appendChild(toggle('evdV3HardMin', 'Dawne minimum wspomagania', '', r.hardMin === true,
+        'wył. = lekki nacisk zmienia wspomaganie także przy małej mocy; wł. = jak do 0.759. ' + downgradeWarning,
+        downgradeWarning, !read || !holdSupported || !model.caps?.softMin, (v) => { r.hardMin = v; }));
+    grid.appendChild(toggle('evdV3LegacyRange', 'Dawny zakres trybów', '', r.legacyRange === true,
+        'wył. = SPORT+ i BOOST dają pełną moc dopiero przy mocnym nacisku; wł. = pełna moc wcześniej, jak do 0.759. ' + downgradeWarning,
+        downgradeWarning, !read || !holdSupported || !model.caps?.fullEffortRange, (v) => { r.legacyRange = v; P.setLegacyRange(v); model.levels.forEach((_, i) => refreshWarnings(i)); }));
     grid.appendChild(angleLsRow(refresh));
     for (const [key, label, aria] of [['iqMinLow', 'Minimalna asysta przy wolnym kręceniu', 'Minimum Iq przy ≤30 obr/min'], ['iqMinHigh', 'Minimalna asysta przy szybkim kręceniu', 'Minimum Iq przy ≥60 obr/min']]) {
         grid.appendChild(slider({ id: `evdV3-${key}`, label, aria, technical: key === 'iqMinLow' ? 'Iq · do 30 obr/min' : 'Iq · od 60 obr/min',
@@ -836,7 +843,7 @@ function riderSection() {
         set: (v) => { hold.tHold100ms = Math.round(v * 10); }, badge: (v) => `${fmtNum(v, 1)} s`, kind: 'timeout', disabled: !read || !holdSupported }));
     const errors = node('div', 'form-hint'); errors.id = 'evdV3RiderErrors';
     const actions = node('div', 'evd-v3-actions');
-    actions.append(button('Fabryczne na ekranie', 'btn btn-secondary btn-sm', () => { model.rider = model.rider.legacy ? P.factoryLegacyRider() : { ...P.factoryRider(), ...(model.caps?.angleLs ? { angleLs: false } : {}) }; riderEdited(); renderPanel(); }, { disabled: !read || !supported }),
+    actions.append(button('Fabryczne na ekranie', 'btn btn-secondary btn-sm', () => { model.rider = model.rider.legacy ? P.factoryLegacyRider() : { ...P.factoryRider(), ...(model.caps?.angleLs ? { angleLs: false } : {}), ...(model.caps?.softMin ? { hardMin: false } : {}), ...(model.caps?.fullEffortRange ? { legacyRange: false } : {}) }; riderEdited(); renderPanel(); }, { disabled: !read || !supported }),
         button('Wyślij tylko rowerzystę (do wyłączenia)', 'btn btn-secondary btn-sm', () => { void writeRider(); }, { id: 'evdV3WriteRider', disabled: !read || !supported, title: 'Test: tylko RAM, zniknie po wyłączeniu. Na stałe: „Zapisz na rowerze” u góry.' }));
     box.append(grid, errors, actions);
     if (model.caps && !supported) box.appendChild(node('div', 'evd-v3-muted', 'Ten firmware nie obsługuje ustawień rowerzysty — podgląd fabryczny.'));
@@ -1001,6 +1008,7 @@ function refreshRiderState() {
 }
 
 function riderEdited() {
+    P.setLegacyRange(model.rider?.legacyRange === true);
     model.saveResult = null;
     markUnsavedInRam();
     refreshRiderState();
@@ -1176,7 +1184,7 @@ const LEVEL_LABELS = Object.freeze({
 });
 const RIDER_LABELS = Object.freeze({
     riderStrengthX10kg: 'Twoja siła', mapV2: 'Nowa mapa nacisku', effortMap: 'Asysta wg wysiłku',
-    holdModel: 'Bez terkotu', angleLs: 'Kąt niskich obrotów', iqMinLow: 'Minimum przy wolnym kręceniu', iqMinHigh: 'Minimum przy szybkim kręceniu',
+    hardMin: 'Dawne minimum wspomagania', legacyRange: 'Dawny zakres trybów', holdModel: 'Bez terkotu', angleLs: 'Kąt niskich obrotów', iqMinLow: 'Minimum przy wolnym kręceniu', iqMinHigh: 'Minimum przy szybkim kręceniu',
     tHold100ms: 'Wyłącz po … s bez nacisku',
 });
 const SAVE_FLASH_WAIT_S = 20;
@@ -1403,6 +1411,7 @@ export function renderPanel() {
     const root = el('evdV3Panel');
     if (!root) return;
     const advanced = isAdvanced();
+    P.setLegacyRange(model.rider?.legacyRange === true);
     syncV3PowerSource();
     syncViewToggle();
     root.dataset.view = model.view;
@@ -1440,6 +1449,7 @@ export async function discoverModel() {
     if (!socketReady()) return null;
     model.caps = await clientFor().discover();
     P.setAssistCap(!!model.caps?.assistCap800);
+    P.setFullEffortRange(!!model.caps?.fullEffortRange);
     model.discovered = true;
     return model.caps;
 }

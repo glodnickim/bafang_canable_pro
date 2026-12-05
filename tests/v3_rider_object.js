@@ -20,6 +20,22 @@ const throwsMsg = (name, fn, part) => {
     const P = await import(pathToFileURL(path.join(__dirname, '..', 'ui', 'js', 'evistdrive', 'v3-model-protocol.js')).href);
     const seal = (b) => { const c = P.crc16(b, b.length - 2); b[b.length - 2] = c & 0xFF; b[b.length - 1] = c >> 8; return b; };
 
+    const boost = P.factoryLevels()[4];
+    near('factory preview BOOST full effort', P.effortFull(boost), 1);
+    near('new range 100 halves BOOST', P.effortFull({ ...boost, range: 100 }), 0.5);
+    P.setLegacyRange(true);
+    near('legacy flag restores BOOST', P.effortFull(boost), 0.6);
+    P.setLegacyRange(false); P.setFullEffortRange(false);
+    near('old firmware BOOST', P.effortFull(boost), 0.6);
+    for (const value of [false, true]) {
+        const original = { ...P.factoryRider(), hardMin: value, legacyRange: value };
+        const encoded = P.encodeRiderWrite(original);
+        eq(`FEEL flags roundtrip ${value}`, P.decodeRiderObject(encoded).rider, original);
+        check(`FEEL flags boolean validation ${value}`, P.validateRider({ ...original, hardMin: 1 }).length > 0 && P.validateRider({ ...original, legacyRange: 1 }).length > 0);
+    }
+    const noFeel = P.encodeRiderWrite(P.factoryRider());
+    check('undefined FEEL fields omit flags and required caps', (noFeel[22] & 0x30) === 0 && (noFeel[12] & 0x0c) === 0);
+
     // ---- object 5 layout ----
     const rider = P.factoryRider();
     eq('factory rider (T0 60, OWNER-DEC-20261118-T0-FULL-SCALE)', rider, { riderStrengthX10kg: 600, iqMinLow: 28, iqMinHigh: 42, effortMap: true, holdModel: true, tHold100ms: 20, mapV2: true });
@@ -67,7 +83,7 @@ const throwsMsg = (name, fn, part) => {
     eq('rider decode', [dec.view, dec.generation, dec.rider], [3, 7, rider707]);
     const badCrc = Uint8Array.from(reply); badCrc[17] ^= 1;
     throwsMsg('rider bad CRC', () => P.decodeRiderObject(badCrc), 'CRC');
-    throwsMsg('rider reserved flag bit', () => P.decodeRiderObject(seal(Uint8Array.from(reply.map((v, i) => (i === 22 ? 0x1F : v))))), 'zarezerwowane');
+    throwsMsg('rider reserved flag bit', () => P.decodeRiderObject(seal(Uint8Array.from(reply.map((v, i) => (i === 22 ? 0x4F : v))))), 'zarezerwowane');
     throwsMsg('hold layout with t_hold byte 0 is invalid', () => P.decodeRiderObject(seal(Uint8Array.from(reply.map((v, i) => (i === 23 ? 0 : v))))), 'niepoprawny');
     // Old firmware (no capability bit 12): the C1 layout decodes as a legacy rider, nothing rejected.
     const oldBody = '42560501' + '1a00' + '00010800' + '00080000' + 'ffff' + '2c01' + '2800' + '3700' + '01' + '00';
@@ -94,7 +110,8 @@ const throwsMsg = (name, fn, part) => {
     // ---- capability gates ----
     const caps = new Uint8Array(30);
     caps[0] = 0x42; caps[1] = 0x56; caps[2] = 2; caps[3] = 2;
-    const capsWith = (value) => { caps[12] = value & 0xFF; caps[13] = (value >> 8) & 0xFF; caps[14] = 0; caps[15] = 0; return seal(Uint8Array.from(caps)); };
+    const capsWith = (value) => { caps[12] = value & 0xFF; caps[13] = (value >> 8) & 0xFF; caps[14] = (value >>> 16) & 0xFF; caps[15] = (value >>> 24) & 0xFF; return seal(Uint8Array.from(caps)); };
+    check('FEEL capability parsing', P.parseCaps(capsWith(P.CAP_SOFT_MIN | P.CAP_FULL_EFFORT_RANGE)).softMin && P.parseCaps(capsWith(P.CAP_SOFT_MIN | P.CAP_FULL_EFFORT_RANGE)).fullEffortRange);
     eq('caps bit 11 -> rider', P.parseCaps(capsWith(P.CAP_RIDER)).rider, true);
     eq('caps bit 12 -> hold layout', [P.parseCaps(capsWith(P.CAP_RIDER | P.CAP_RIDER_HOLD)).riderHold, P.parseCaps(capsWith(P.CAP_RIDER)).riderHold], [true, false]);
     eq('caps without bit 11 -> no rider', P.parseCaps(capsWith(P.CAP_MODEL | P.CAP_MODEL_WRITABLE)).rider, false);
@@ -170,7 +187,7 @@ const throwsMsg = (name, fn, part) => {
     }
     eq('riders differ only by angleLs', P.ridersEqual({ ...rider, angleLs: false }, { ...rider, angleLs: true }), false);
     check('angleLs must be boolean', P.validateRider({ ...rider, angleLs: 1 }).length > 0);
-    throwsMsg('reserved flag bit 4 still rejected', () => P.decodeRiderObject(seal(Uint8Array.from(reply.map((v, i) => (i === 22 ? 0x13 : v))))), 'zarezerwowane');
+    throwsMsg('reserved flag bit 6 still rejected', () => P.decodeRiderObject(seal(Uint8Array.from(reply.map((v, i) => (i === 22 ? 0x43 : v))))), 'zarezerwowane');
 
     const HOLD = P.CAP_RIDER | P.CAP_RIDER_HOLD | P.CAP_RIDER_MAP_V2;
     // Old firmware (0.709, no bit 15): no angleLs read, an angleLs write refused locally, plain write ok.

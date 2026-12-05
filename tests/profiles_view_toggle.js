@@ -173,7 +173,7 @@ mod.registerHooks({
     const riderPreview = byId('evdV3Rider');
     check('angle LS visible before read, greyed, off', !!byId('evdV3AngleLs') && byId('evdV3AngleLs').disabled && !byId('evdV3AngleLs').checked
         && byId('evdV3AngleLs').closestClass('evd-v3-row').classList.contains('is-preview'));
-    check('rider factory preview has all disabled fields', riderPreview.all((n) => n.tagName === 'INPUT').length === 8
+    check('rider factory preview has all disabled fields', riderPreview.all((n) => n.tagName === 'INPUT').length === 10
         && riderPreview.all((n) => n.tagName === 'INPUT').every((n) => n.disabled)
         && /podgląd fabryczny/.test(riderPreview.textContent));
     panel.setProfilesView('simple');
