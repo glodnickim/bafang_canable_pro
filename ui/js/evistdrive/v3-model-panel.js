@@ -88,6 +88,15 @@ const fmtPercent = (value) => `${(Math.round(value * 10) / 10).toString().replac
 const fmtNum = (value, digits = 2) => value.toFixed(digits).replace('.', ',');
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
+let connectionEpoch = 0;
+socket.addEventListener?.('message', (event) => {
+    if (typeof event.data === 'string' && /^CAN_DEVICE_STATUS:(?!CONNECTED(?:$|:))/.test(event.data)) {
+        connectionEpoch++;
+        model.readOk = { levels: false, rider: false };
+    }
+});
+socket.addEventListener?.('close', () => { connectionEpoch++; model.readOk = { levels: false, rider: false }; });
+
 function clientFor() {
     if (!model.client) model.client = P.createModelClient(P.createSocketTransport(socket));
     return model.client;
@@ -135,6 +144,7 @@ export function changeModeNative(level, mode, t0 = 30) {
     const next = { ...level, mode };
     let clipped = false;
     for (const { key } of SLIDERS) {
+        if (key === 'carry') continue;
         const result = nativeToCorrection(next, key, nativeValue(level, key, t0), t0);
         next[key] = result.correction;
         clipped ||= result.clipped;
@@ -1458,6 +1468,7 @@ export async function discoverModel() {
 export async function readModelFromBike() {
     // Which objects this call read fresh from the bike; the save path requires them (review B).
     model.readOk = { levels: false, rider: false };
+    const epoch = connectionEpoch;
     await discoverModel();
     if (!model.caps?.model && !model.caps?.rider) {
         model.note = '';
@@ -1469,6 +1480,7 @@ export async function readModelFromBike() {
     if (model.caps.model) {
         try {
             const back = await clientFor().read(0, P.VIEW.CONFIGURED);
+            if (epoch !== connectionEpoch || !state.isCanConnected) throw new Error('Połączenie zostało przerwane');
             model.levels = P.cloneLevels(back.levels);
             model.baseline = P.cloneLevels(back.levels);
             model.generation = back.generation;
@@ -1484,6 +1496,7 @@ export async function readModelFromBike() {
     if (model.caps.rider) {
         try {
             const back = await clientFor().readRider(P.VIEW.CONFIGURED);
+            if (epoch !== connectionEpoch || !state.isCanConnected) throw new Error('Połączenie zostało przerwane');
             model.rider = { ...back.rider };
             model.riderBaseline = { ...back.rider };
             model.generation = back.generation;
@@ -1503,6 +1516,7 @@ export async function readModelFromBike() {
 
 async function writeLevels(first, count) {
     if (!socketReady()) return false;
+    if (!model.readOk?.levels) { addLog('ERR', 'Najpierw odczytaj poziomy z roweru.'); return false; }
     if (!v3ModelCanWrite()) {
         addLog('ERR', 'Model V3: zapis zablokowany — firmware nie zgłasza obsługi modelu.');
         return false;
@@ -1533,6 +1547,7 @@ export const writeAllLevels = () => writeLevels(1, 5);
 /** Write object 5 (rider and hardware) to RAM, with readback. */
 export async function writeRider() {
     if (!socketReady()) return false;
+    if (!model.readOk?.rider) { addLog('ERR', 'Najpierw odczytaj ustawienia rowerzysty z roweru.'); return false; }
     if (!v3RiderCanWrite()) { addLog('ERR', 'Rowerzysta i sprzęt: zapis zablokowany — firmware nie zgłasza obiektu 5 (bit 11).'); return false; }
     let result;
     try {
@@ -1556,12 +1571,37 @@ export async function writeRider() {
 
 export async function persistModel() {
     if (!canPersist()) { addLog('ERR', 'Model V3: zapis trwały zablokowany — brak obsługi w firmware.'); return false; }
-    const result = await clientFor().persist(model.generation ?? 0xFFFF);
-    if (!result.ok) { model.note = `Zapis trwały odrzucony: ${result.text}`; addLog('ERR', model.note); renderPanel(); return false; }
-    model.note = 'Zapis trwały przyjęty — sterownik zapisze we flash na postoju; sprawdź stan po zatrzymaniu.';
-    addLog('SAVE_REQ', `Model V3: ${model.note}`);
-    renderPanel();
-    return true;
+    const epoch = connectionEpoch;
+    const levels = model.caps?.model ? P.cloneLevels(model.levels) : null;
+    const rider = model.caps?.rider ? { ...model.rider } : null;
+    const fail = (why) => { model.note = `Zapis trwały niepotwierdzony: ${why}`; addLog('ERR', model.note); renderPanel(); return false; };
+    if ((levels && !model.readOk?.levels) || (rider && !model.readOk?.rider)) return fail('najpierw odczytaj ustawienia z roweru');
+    try {
+        const result = await clientFor().persist(model.generation ?? 0xFFFF);
+        if (!result.ok) return fail(result.text);
+        let clean = false;
+        for (let s = 0; s < SAVE_FLASH_WAIT_S; s++) {
+            const caps = await discoverModel();
+            if (epoch !== connectionEpoch || !state.isCanConnected) return fail('połączenie przerwane');
+            if (caps?.persistState === 0) { clean = true; break; }
+            if (caps?.persistState === 3 || caps?.persistState === 4) return fail('błąd pamięci flash sterownika');
+            await sleep(1000);
+        }
+        if (!clean) return fail('brak potwierdzenia zapisu');
+        if (levels) {
+            const back = await clientFor().read(0, P.VIEW.SAVED);
+            if (!P.levelsEqual(back.levels, levels, { schemaVersion: back.schemaVersion })) return fail('odczyt zapisanych poziomów różni się od wysłanych');
+        }
+        if (rider) {
+            const back = await clientFor().readRider(P.VIEW.SAVED);
+            if (!P.ridersEqual(back.rider, rider)) return fail('odczyt zapisanych ustawień różni się od wysłanych');
+        }
+        if (epoch !== connectionEpoch || !state.isCanConnected) return fail('połączenie przerwane');
+        model.note = 'Zapis trwały potwierdzony odczytem.';
+        addLog('SAVE_REQ', `Model V3: ${model.note}`);
+        renderPanel();
+        return true;
+    } catch (error) { return fail(error.message); }
 }
 
 async function restoreFactory() {
@@ -1596,8 +1636,8 @@ export function restoreModelFromRead() {
 
 /** What the top bar's Save… may send for the model and the rider object. */
 export const v3ModelScope = () => ({
-    writable: v3ModelCanWrite(), dirty: v3ModelIsDirty() || !model.baseline,
-    riderWritable: v3RiderCanWrite(), riderDirty: riderDirty(),
+    writable: v3ModelCanWrite() && !!model.readOk?.levels, dirty: v3ModelIsDirty() || !model.baseline,
+    riderWritable: v3RiderCanWrite() && !!model.readOk?.rider, riderDirty: riderDirty(),
 });
 
 // ---- preset file (same model, same file for people with a different bike) ---------------

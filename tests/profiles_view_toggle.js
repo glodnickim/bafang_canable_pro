@@ -384,6 +384,7 @@ mod.registerHooks({
     // ---- review B: the save needs a fresh successful readback of every written object ----
     {
         const M = panel._modelForTests;
+        M.readOk = { levels: true, rider: true };
         const capsLs = { model: false, rider: true, riderHold: true, riderMapV2: true, angleLs: true, persistState: 0 };
         const base = { ...P.factoryRider(), angleLs: false };
         const calls = [];
@@ -392,7 +393,7 @@ mod.registerHooks({
             async discover() { calls.push('caps'); return capsLs; },
             async writeRider(r) { calls.push(`writeRider ${r.angleLs}`); return { ok: true, generation: 11 }; },
             async persist() { calls.push('persist'); return { ok: true, generation: 12 }; },
-            async readRider() { calls.push('readRider'); if (readThrows) throw new Error('timeout'); return { rider: { ...base, angleLs: true }, generation: 12 }; },
+            async readRider(view) { calls.push('readRider'); if (readThrows && view !== P.VIEW.SAVED) throw new Error('timeout'); return { rider: { ...base, angleLs: true }, generation: 12 }; },
         };
         M.caps = capsLs; M.baseline = P.cloneLevels(M.levels); M.pressureBaseline = null; S.lastBanks = null;
         M.rider = { ...base }; M.riderBaseline = { ...base };
@@ -402,7 +403,7 @@ mod.registerHooks({
         const failed = await panel.saveToBike();
         check('readback throws -> save not reported as saved', failed === false && M.saveResult?.ok === false && /niepotwierdzony/.test(M.saveResult.text)
             && calls.includes('writeRider true') && calls.includes('readRider'), JSON.stringify([M.saveResult, calls]));
-        readThrows = false;
+        readThrows = false; M.readOk.rider = true;
         M.rider = { ...base, angleLs: true }; M.riderBaseline = { ...base }; M.saveResult = null; M.saving = null;
         const ok = await panel.saveToBike();
         check('fresh readback ok -> saved and checked', ok === true && M.saveResult?.ok === true && /sprawdzono odczytem/.test(M.saveResult.text), JSON.stringify(M.saveResult));
@@ -412,6 +413,7 @@ mod.registerHooks({
     // ---- review 2, item 2 + 3: partial save is reported, nothing unconfirmed advances its baseline ----
     {
         const M = panel._modelForTests;
+        M.readOk = { levels: true, rider: true };
         const capsAll = { model: true, modelWritable: true, rider: true, riderHold: true, riderMapV2: true, angleLs: true, persistState: 0 };
         const base = { ...P.factoryRider(), angleLs: false };
         const calls = [];
@@ -449,6 +451,7 @@ mod.registerHooks({
     // ---- review 3, item 1: readback returns the OLD values -> the edit stays on screen and pending, retry sends it ----
     {
         const M = panel._modelForTests;
+        M.readOk = { levels: true, rider: true };
         const capsAll = { model: true, modelWritable: true, rider: true, riderHold: true, riderMapV2: true, angleLs: true, persistState: 0 };
         const base = { ...P.factoryRider(), angleLs: false };
         const oldLevels = P.factoryLevels();
@@ -488,9 +491,11 @@ mod.registerHooks({
     // ---- review 4 (Lead: all or nothing): one unconfirmed part keeps EVERY edit pending ----
     {
         const M = panel._modelForTests;
+        M.readOk = { levels: true, rider: true };
         const base = { ...P.factoryRider(), angleLs: false };
         const oldLevels = P.factoryLevels();
         const run = async (name, { riderReadThrows = false, persistState = 0 }) => {
+            M.readOk = { levels: true, rider: true };
             const caps = { model: true, modelWritable: true, rider: true, riderHold: true, riderMapV2: true, angleLs: true, persistState };
             let bikeLevels = P.cloneLevels(oldLevels);
             let bikeRider = { ...base };
@@ -500,7 +505,7 @@ mod.registerHooks({
                 async write(first, levels) { sentLog.push('levels'); bikeLevels = P.cloneLevels(levels); return { ok: true, generation: 51 }; },
                 async read() { return { levels: P.cloneLevels(bikeLevels), generation: 51, rangeKnown: true, schemaVersion: 2 }; },
                 async writeRider(r) { sentLog.push('rider'); bikeRider = { ...r }; return { ok: true, generation: 52 }; },
-                async readRider() { if (riderReadThrows && !caps.retry) throw new Error('timeout'); return { rider: { ...bikeRider }, generation: 52 }; },
+                async readRider(view) { if (riderReadThrows && !caps.retry && view !== P.VIEW.SAVED) throw new Error('timeout'); return { rider: { ...bikeRider }, generation: 52 }; },
                 async persist() { return { ok: true, generation: 53 }; },
             };
             globalThis.__evdBankWrite = () => { sentLog.push('bank'); return { ok: true }; };
@@ -521,7 +526,7 @@ mod.registerHooks({
             check(`${name}: save not confirmed`, res === false && M.saveResult?.ok === false, JSON.stringify(M.saveResult));
             check(`${name}: every edit still on screen`, M.levels[0].assist === editedAssist && M.rider.angleLs === true && S.lastBanks[0].levels[0].minimum_pedal_load_kg === 5);
             check(`${name}: every edit still pending`, pend.some((t) => t.startsWith('P1')) && pend.some((t) => t.includes('Kąt niskich obrotów')) && pend.includes('Progi nacisku'), JSON.stringify(pend));
-            caps.retry = true; caps.persistState = 0; sentLog.length = 0;
+            caps.retry = true; caps.persistState = 0; sentLog.length = 0; M.readOk = { levels: true, rider: true };
             const again = await panel.saveToBike();
             check(`${name}: retry sends all three and confirms`, again === true && ['levels', 'rider', 'bank'].every((k) => sentLog.includes(k)) && panel.pendingChanges().length === 0,
                 JSON.stringify([sentLog, M.saveResult, panel.pendingChanges()]));
@@ -538,6 +543,7 @@ mod.registerHooks({
     // ---- review 2, item 1: thresholds-only save reads the bank back and does not claim flash ----
     {
         const M = panel._modelForTests;
+        M.readOk = { levels: true, rider: true };
         const capsRider = { model: false, rider: true, riderHold: true, riderMapV2: true, angleLs: true, persistState: 0 };
         M.client = { async discover() { return capsRider; }, async readRider() { return { rider: { ...M.rider }, generation: 30 }; } };
         M.caps = capsRider; M.saveResult = null; M.saving = null; M.riderBaseline = { ...M.rider };
