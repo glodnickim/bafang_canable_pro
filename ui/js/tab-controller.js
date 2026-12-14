@@ -303,7 +303,7 @@ controllerElements.calibratePositionButton.onclick = () => {
         "Position sensor calibration: THE MOTOR WILL SPIN, slowly both ways, then faster (up to 60 s).\n\n" +
         "Wheel off the ground, nobody and nothing near the wheel, chain or cranks.\n" +
         "Turning the cranks or pressing a button stops it and keeps the old calibration.\n\n" +
-        "ERROR_ACK means refused: the motor must run once after power-on, then stand still; firmware before 0.768 always refuses.\n\n" +
+        "ERROR_ACK means refused: the motor must stand still for a second; firmware before 0.768 always refuses.\n\n" +
         "Start?"
     )) {
         socket.send("WRITE_SHORT:2:98:0:0000000000");
