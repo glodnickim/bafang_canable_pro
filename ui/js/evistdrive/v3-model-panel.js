@@ -1610,6 +1610,8 @@ export function restoreModelFromRead() {
 
 /** True while the Profiles tab's own save is running. */
 export const v3Saving = () => !!model.saving;
+/** True while a V3 read or write is running, whoever started it. */
+export const v3Busy = () => v3Saving() || P.v3AnswerPending();
 
 /** The V3 objects as last read from this bike, for the backup file; null = nothing read. */
 export function modelForBackup() {

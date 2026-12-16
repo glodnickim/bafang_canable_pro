@@ -28,6 +28,19 @@ const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'
     }
     check('reads and writes from every tab block loading a file', ['READ:2:96:17', 'READ_BANK:0', 'READ_TUNING', 'WRITE_LONG_SPEED:{}', 'SAVE_BANKS', 'V3M_CAPS#1'].every(B.expectsSettingsAnswer));
     check('polling and interface messages do not', !['READ_DIAG', 'GET_CAN_INTERFACE_STATUS', 'SNIFFER_START', 'QS1_REFRESH'].some(B.expectsSettingsAnswer));
-    check('quiet time is longer than any single read wait', B.BIKE_QUIET_MS > 1800);
+    const waits = ['common', 'detection', 'fw126-test'].flatMap((name) => [...require('fs')
+        .readFileSync(path.join(__dirname, '..', 'ui', 'js', 'evistdrive', `${name}.js`), 'utf8').matchAll(/_TIMEOUT_MS = (\d+)/g)].map((m) => Number(m[1])));
+    check('quiet time is longer than any single wait', waits.length >= 3 && waits.every((ms) => ms < B.BIKE_QUIET_MS), waits.join());
+
+    const P = await import(pathToFileURL(path.join(__dirname, '..', 'ui', 'js', 'evistdrive', 'v3-model-protocol.js')).href);
+    let listener; const sent = [];
+    const transport = P.createSocketTransport({ addEventListener: (_, fn) => { listener = fn; }, send: (t) => sent.push(t) }, { timeoutMs: 60 });
+    const answered = transport.caps();
+    const during = P.v3AnswerPending();
+    listener({ data: JSON.stringify({ type: 'v3m_reply', id: 1, ok: true, hex: '00' }) });
+    await answered;
+    check('a V3 request counts as pending until its reply', during && !P.v3AnswerPending());
+    const lost = transport.caps(); const duringLost = P.v3AnswerPending(); await lost;
+    check('... or until it times out', duringLost && !P.v3AnswerPending());
     if (failures) { console.error(`backup_file: ${failures} failure(s)`); process.exitCode = 1; } else console.log('backup_file: all checks passed');
 })().catch((e) => { console.error(e); process.exitCode = 1; });

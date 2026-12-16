@@ -5,7 +5,7 @@ import {
     autoPopup, addLog, answerMayArrive,
 } from './shared.js';
 import { buildBackup, parseBackup, backupContents } from './backup-file.js';
-import { modelForBackup, loadModelFromBackup, v3Saving } from './evistdrive/v3-model-panel.js';
+import { modelForBackup, loadModelFromBackup, v3Busy } from './evistdrive/v3-model-panel.js';
 
 backupElements.createBackupButton.onclick = () => {
     if (Object.keys(state.allEventsStore).length === 0) {
@@ -42,7 +42,7 @@ backupElements.restoreBackupButton.onclick = () => {
             return;
         }
         // File contents must never stand in for an answer the bike still owes.
-        if (state.bikeBusy || v3Saving() || answerMayArrive()) {
+        if (state.bikeBusy || v3Busy() || answerMayArrive()) {
             alert('The app is reading from or saving to the bike. Wait a few seconds until it finishes, then load the file.');
             return;
         }

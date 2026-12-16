@@ -15,8 +15,9 @@ export function eventStoreKey(event) {
 }
 
 /** How long after the last exchange with the bike an answer may still be on its way. Longer than
- *  any single wait in the app's reads (1.8 s), so a running sequence never looks finished. */
-export const BIKE_QUIET_MS = 2500;
+ *  any single wait in the app (5 s for a bank), so a running sequence never looks finished. V3
+ *  requests wait longer and are tracked one by one instead: v3AnswerPending(). */
+export const BIKE_QUIET_MS = 6000;
 
 /** Messages whose answer fills the settings a backup file also fills. READ_DIAG does not, and it is
  *  polled all the time. */

@@ -794,6 +794,10 @@ export function createModelClient(transport) {
 export const toHex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 export const fromHex = (hex) => Uint8Array.from(hex.match(/../g) || [], (h) => parseInt(h, 16));
 
+let v3RequestsWaiting = 0;
+/** True while any V3 request still waits for its reply (up to 12 s). */
+export const v3AnswerPending = () => v3RequestsWaiting > 0;
+
 /**
  * Talks to the CANable server (v3-config-server.js) with
  *   V3M_CAPS#<id>   V3M_READ:<obj>:<index>:<view>#<id>   V3M_WRITE:<hex>#<id>
@@ -802,6 +806,7 @@ export const fromHex = (hex) => Uint8Array.from(hex.match(/../g) || [], (h) => p
  * The `#<id>` suffix pairs a reply with its request.
  */
 export function createSocketTransport(socket, { timeoutMs = 12000 } = {}) {
+    const settled = () => { v3RequestsWaiting--; };
     let nextId = 1;
     const pending = new Map();
     socket.addEventListener('message', (event) => {
@@ -815,8 +820,9 @@ export function createSocketTransport(socket, { timeoutMs = 12000 } = {}) {
     });
     const call = (command) => new Promise((resolve) => {
         const id = nextId++;
-        const timer = setTimeout(() => { pending.delete(id); resolve({ ok: false, timeout: true }); }, timeoutMs);
-        pending.set(id, (message) => { clearTimeout(timer); resolve(message); });
+        const timer = setTimeout(() => { pending.delete(id); settled(); resolve({ ok: false, timeout: true }); }, timeoutMs);
+        v3RequestsWaiting++;
+        pending.set(id, (message) => { clearTimeout(timer); settled(); resolve(message); });
         socket.send(`${command}#${id}`);
     });
     const failed = (reply) => (reply.timeout ? { ok: false, text: 'brak odpowiedzi serwera lub sterownika' } : reply);
