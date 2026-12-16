@@ -6,6 +6,13 @@
  - Canable with STM32F072 or STM32G431 processor and candlelight firmware ([Ebay](https://www.ebay.com/itm/156316405598),[Aliexpress](https://pl.aliexpress.com/item/1005006029234562.html))
  - 5 pin Cable with male and famale plugs ([Ebay](https://www.ebay.com/itm/197421023105),[Aliexpress](https://pl.aliexpress.com/item/1005005307670708.html))
 
+## v1.0.33
+
+- Zapis na stałe: limity, prędkość i koło wysyłane tylko po zmianie i potwierdzane odczytem. Gdy sterownik zostawi inną wartość, aplikacja pokazuje błąd z obiema wartościami.
+- Zakresy pól takie jak w firmware (m.in. prąd do 40 A, limit prędkości do 60 km/h, PAS timeout do 15 s).
+- Kopia ustawień zawiera oba banki oraz poziomy V3 i ustawienia rowerzysty; wczytanie pliku wypełnia tylko okno, nic nie wysyła na rower. Stare pliki nadal działają.
+- Nieudany zapis trwały V3 nie jest zgłaszany jako udany; flagi 0x10 i 0x20 obiektu rowerzysty są odczytywane i zachowywane.
+
 ## v1.0.32
 
 - Usunięto na stałe eksperymentalny przełącznik kąta niskich obrotów (LS) z obu widoków eVistDrive, niezależnie od CAPS bit 15. Odczyt historycznej flagi 0x08 nie tworzy ustawienia; każdy zapis obiektu 5 zeruje tę flagę i nie żąda capability 15. Pozostałe pola bez zmian. Dotyczy również firmware 0.713–0.727. Sam odczyt nie zmienia ustawień sterownika.
