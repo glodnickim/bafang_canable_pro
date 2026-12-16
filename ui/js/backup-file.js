@@ -14,6 +14,15 @@ export function eventStoreKey(event) {
     return bank === undefined ? event.type : `${event.type}:${bank}`;
 }
 
+/** How long after the last exchange with the bike an answer may still be on its way. Longer than
+ *  any single wait in the app's reads (1.8 s), so a running sequence never looks finished. */
+export const BIKE_QUIET_MS = 2500;
+
+/** Messages whose answer fills the settings a backup file also fills. READ_DIAG does not, and it is
+ *  polled all the time. */
+export const expectsSettingsAnswer = (message) => typeof message === 'string'
+    && /^(READ|WRITE|SAVE|SET|V3M)_?/.test(message) && !message.startsWith('READ_DIAG');
+
 const keepEvents = (events) => Object.fromEntries(Object.entries(events || {})
     .filter(([, event]) => event && typeof event.type === 'string' && !NOT_A_SETTING.test(event.type) && !event.data?.parseError));
 

@@ -26,5 +26,8 @@ const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'
         let threw = false; try { B.parseBackup(bad); } catch { threw = true; }
         check(`rejected: ${bad}`, threw);
     }
+    check('reads and writes from every tab block loading a file', ['READ:2:96:17', 'READ_BANK:0', 'READ_TUNING', 'WRITE_LONG_SPEED:{}', 'SAVE_BANKS', 'V3M_CAPS#1'].every(B.expectsSettingsAnswer));
+    check('polling and interface messages do not', !['READ_DIAG', 'GET_CAN_INTERFACE_STATUS', 'SNIFFER_START', 'QS1_REFRESH'].some(B.expectsSettingsAnswer));
+    check('quiet time is longer than any single read wait', B.BIKE_QUIET_MS > 1800);
     if (failures) { console.error(`backup_file: ${failures} failure(s)`); process.exitCode = 1; } else console.log('backup_file: all checks passed');
 })().catch((e) => { console.error(e); process.exitCode = 1; });

@@ -2,7 +2,7 @@
 import {
     state, socket,
     backupElements,
-    autoPopup, addLog,
+    autoPopup, addLog, answerMayArrive,
 } from './shared.js';
 import { buildBackup, parseBackup, backupContents } from './backup-file.js';
 import { modelForBackup, loadModelFromBackup, v3Saving } from './evistdrive/v3-model-panel.js';
@@ -42,8 +42,8 @@ backupElements.restoreBackupButton.onclick = () => {
             return;
         }
         // File contents must never stand in for an answer the bike still owes.
-        if (state.bikeBusy || v3Saving()) {
-            alert('The app is reading from or saving to the bike. Wait until it finishes, then load the file.');
+        if (state.bikeBusy || v3Saving() || answerMayArrive()) {
+            alert('The app is reading from or saving to the bike. Wait a few seconds until it finishes, then load the file.');
             return;
         }
         clearAllInputs();

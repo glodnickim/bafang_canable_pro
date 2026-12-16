@@ -1,4 +1,5 @@
 // shared.js — ES Module
+import { BIKE_QUIET_MS, expectsSettingsAnswer } from './backup-file.js';
 /* global Plotly */
 
 // --- Torque unit model (EBICS: firmware is the source of truth for kg) ---
@@ -55,6 +56,16 @@ export const LEGACY_TORQUE_LINEAR_MAX_KG = Math.floor(((LEGACY_TORQUE_MAP_FULL_S
 
 // --- WebSocket ---
 export const socket = new WebSocket('ws://' + window.location.host);
+
+// Every tab reads the bike in its own way, so the one place that sees all of it is the socket.
+// Loading a backup file needs to know whether an answer may still arrive (tab-data-backup.js).
+let lastBikeRequestAt = -Infinity;
+const sendToServer = socket.send.bind(socket);
+socket.send = (message) => {
+    if (expectsSettingsAnswer(message)) lastBikeRequestAt = Date.now();
+    return sendToServer(message);
+};
+export const answerMayArrive = () => Date.now() - lastBikeRequestAt < BIKE_QUIET_MS;
 
 // Silent connection check (no addLog side effect) — used to decide whether unread/placeholder
 // eVistDrive data should be flagged as stale, or is just normal offline browsing.
