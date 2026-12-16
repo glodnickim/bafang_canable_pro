@@ -298,21 +298,16 @@ controllerElements.saveButton.onclick = () => {
 };
 
 controllerElements.calibratePositionButton.onclick = () => {
-    // FW-110 v4 disabled Hall/position calibration in BOTH firmware variants: a WRITE
-    // 0x6200 from this tool is answered with exactly one ERROR_ACK and can never reach
-    // autodetect() (its only caller, src/hall_calibration.c, was removed). Promising
-    // "the motor will spin" was therefore false, and the bare "ERROR ACK" that follows
-    // reads like a hardware fault rather than firmware policy - which is exactly how it
-    // was misread. Say what will actually happen, but still send the request, so a
-    // future firmware that re-enables the function needs no change here.
+    // eVistDrive 0.768 and later run the calibration again; older versions answer ERROR_ACK.
     if (confirm(
-        "Position Sensor Calibration is DISABLED in the controller firmware (FW-110 v4).\n\n" +
-        "The controller answers this request with ERROR_ACK and does not calibrate.\n" +
-        "The motor will NOT spin.\n\n" +
-        "Send the request anyway, to see the controller's answer?"
+        "Position sensor calibration: THE MOTOR WILL SPIN, slowly both ways, then faster (up to 60 s).\n\n" +
+        "Wheel off the ground, nobody and nothing near the wheel, chain or cranks.\n" +
+        "Turning the cranks or pressing a button stops it and keeps the old calibration.\n\n" +
+        "ERROR_ACK means refused: the motor must stand still for a second; firmware before 0.768 always refuses.\n\n" +
+        "Start?"
     )) {
         socket.send("WRITE_SHORT:2:98:0:0000000000");
-        addLog('SAVE_REQ', 'Calibrate Position Sensor - expect ERROR_ACK (disabled in firmware)');
+        addLog('SAVE_REQ', 'Calibrate Position Sensor');
     }
 };
 

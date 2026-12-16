@@ -247,7 +247,7 @@ socket.onmessage = (event) => {
                             parsedEvent.data.wa_current_pct =
                                 Number.isFinite(current) && current >= 1 && current <= 100 ? current : 30;
                             parsedEvent.data.wa_target_rpm =
-                                Number.isFinite(rpm) && rpm >= 20 && rpm <= 60 ? rpm : 50;
+                                Number.isFinite(rpm) && rpm >= 10 && rpm <= 60 ? rpm : 50;
                         }
                         if ((parsedEvent.data.bank_schema_version ?? 1) < 3) {
                             parsedEvent.data.wa_latch_after_release = false;

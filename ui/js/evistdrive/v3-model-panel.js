@@ -88,6 +88,15 @@ const fmtPercent = (value) => `${(Math.round(value * 10) / 10).toString().replac
 const fmtNum = (value, digits = 2) => value.toFixed(digits).replace('.', ',');
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
+let connectionEpoch = 0;
+socket.addEventListener?.('message', (event) => {
+    if (typeof event.data === 'string' && /^CAN_DEVICE_STATUS:(?!CONNECTED(?:$|:))/.test(event.data)) {
+        connectionEpoch++;
+        model.readOk = { levels: false, rider: false };
+    }
+});
+socket.addEventListener?.('close', () => { connectionEpoch++; model.readOk = { levels: false, rider: false }; });
+
 function clientFor() {
     if (!model.client) model.client = P.createModelClient(P.createSocketTransport(socket));
     return model.client;
@@ -135,6 +144,7 @@ export function changeModeNative(level, mode, t0 = 30) {
     const next = { ...level, mode };
     let clipped = false;
     for (const { key } of SLIDERS) {
+        if (key === 'carry') continue;
         const result = nativeToCorrection(next, key, nativeValue(level, key, t0), t0);
         next[key] = result.correction;
         clipped ||= result.clipped;
@@ -740,10 +750,10 @@ function riderChart(kind, r) {
     }
     function update() {
         if (kind === 'strength') {
-            const kgAt = (cad) => P.ctrlKgToKg(P.tMaxKg(cad, r.riderStrengthX10kg / 10));
-            const pts = [0, 30, 60, 90, 120, 150].map((cad) => [cad / 150 * 192 + 4, 55 - kgAt(cad) / 30 * 50]);
+            const kgAt = (cad) => P.ctrlKgToKg(P.tMaxKg(cad, r.riderStrengthX10kg / 10));   /* real kg, 165 mm */
+            const pts = [0, 30, 60, 90, 120, 150].map((cad) => [cad / 150 * 192 + 4, 55 - kgAt(cad) / 50 * 50]);
             path.setAttribute('d', pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' '));
-            marks.forEach(([cad, dot]) => dot.setAttribute('cy', 55 - kgAt(cad) / 30 * 50));
+            marks.forEach(([cad, dot]) => dot.setAttribute('cy', 55 - kgAt(cad) / 50 * 50));
         } else if (kind === 'minimum') {
             const y = (iq) => 55 - iq / P.RIDER_LIMITS.iqMinMax * 48;
             path.setAttribute('d', `M4,${y(r.iqMinLow)} L68,${y(r.iqMinLow)} L132,${y(r.iqMinHigh)} L196,${y(r.iqMinHigh)}`);
@@ -791,12 +801,21 @@ function riderSection() {
     grid.appendChild(toggle('evdV3MapV2', 'Nowa mapa nacisku (zalecane)', 'Mapa v2 · firmware 0.709+', read ? r.mapV2 === true : true,
         'Mniej asysty przy lekkim nacisku, mocne szczyty dają więcej, pełny nacisk sięga pełnego prądu silnika. Wyłączona: stara krzywa (maks. 65% prądu przy Asyście domyślnej).',
         'wyłączona: stara krzywa, sufit 65%', !read || !mapV2Supported, (v) => { r.mapV2 = v; model.levels.forEach((_, i) => refreshWarnings(i)); }));
-    grid.appendChild(slider({ id: 'evdV3RiderStrength', label: 'Twoja siła (kg)', technical: 'nacisk na pedał do pełnej asysty przy stojącej korbie',
-        help: 'Prawdziwe kg na pedale (tabela czujnika). Większa wartość wymaga mocniejszego nacisku do pełnej asysty; z kadencją próg maleje. Najwyżej ok. 26 kg = granica czujnika.', min: P.RIDER_LIMITS.strengthMin / 10, max: P.RIDER_LIMITS.strengthMax / 10, step: 0.5,
-        get: () => r.riderStrengthX10kg / 10, set: (v) => { r.riderStrengthX10kg = Math.round(v * 10); }, badge: (v) => `${fmtNum(P.ctrlKgToKg(v), 1)} kg`, kind: 'strength', disabled: !read || !supported }));
+    grid.appendChild(slider({ id: 'evdV3RiderStrength', label: 'Twoja siła (kg)', technical: r.strengthWide ? 'prawdziwe kg na pedale, korba 165 mm · 10–50 kg' : 'prawdziwe kg na pedale, korba 165 mm · 10–26 kg (ten firmware)',
+        help: 'Nacisk na pedał (prawdziwe kg przy korbie 165 mm), przy którym jest pełna asysta: przy stojącej korbie i zakresie trybu 50; przy wyższej kadencji próg maleje, limity trybu nadal działają. Osoba lekka: mniej, np. 15 kg. Osoba ciężka i mocna: do ok. 50 kg. Dawne ustawienie 60 to ok. 26 kg. Powyżej 26 kg tylko firmware z szerokim zakresem (starszy pokazuje maks. 26 kg). Powyżej 20 kg wartości są wyliczone z trendu czujnika, nie zmierzone. Przed powrotem na starszy firmware ustaw ≤ 26 kg.', min: 10, max: r.strengthWide ? 50.5 : 26, step: 0.5,
+        get: () => Math.round(P.ctrlKgToKg(r.riderStrengthX10kg / 10) * 2) / 2,
+        set: (v) => { r.riderStrengthX10kg = Math.min(r.strengthWide ? P.RIDER_LIMITS.strengthMax : P.RIDER_LIMITS.strengthMaxOld, Math.max(P.RIDER_LIMITS.strengthMin, Math.round(P.kgToCtrlKg(v) * 10))); },
+        badge: () => `ustawienie ${r.riderStrengthX10kg / 10} (${Math.round(r.riderStrengthX10kg * 100 / P.RIDER_LIMITS.strengthMax)} % maks.)`, kind: 'strength', disabled: !read || !supported }));
     grid.appendChild(toggle('evdV3HoldModel', 'Bez terkotu: stałe minimum + szybkie wyłączenie', 'Minimum asysty', hold.holdModel,
         'Po starcie utrzymuje minimum prądu i szybko wyłącza asystę po braku nacisku. Limity i hamulec nadal działają.',
         'wyłączone: brak minimum i szybkiego wyłączenia', !read || !holdSupported, (v) => { hold.holdModel = v; }));
+    const downgradeWarning = 'Włączenie tej opcji i powrót na firmware bez tej funkcji powoduje odrzucenie rekordu.';
+    grid.appendChild(toggle('evdV3HardMin', 'Dawne minimum wspomagania', '', r.hardMin === true,
+        'wył. = lekki nacisk zmienia wspomaganie także przy małej mocy; wł. = jak do 0.759. ' + downgradeWarning,
+        downgradeWarning, !read || !holdSupported || !model.caps?.softMin, (v) => { r.hardMin = v; }));
+    grid.appendChild(toggle('evdV3LegacyRange', 'Dawny zakres trybów', '', r.legacyRange === true,
+        'wył. = SPORT+ i BOOST dają pełną moc dopiero przy mocnym nacisku; wł. = pełna moc wcześniej, jak do 0.759. ' + downgradeWarning,
+        downgradeWarning, !read || !holdSupported || !model.caps?.fullEffortRange, (v) => { r.legacyRange = v; P.setLegacyRange(v); model.levels.forEach((_, i) => refreshWarnings(i)); }));
     for (const [key, label, aria] of [['iqMinLow', 'Minimalna asysta przy wolnym kręceniu', 'Minimum Iq przy ≤30 obr/min'], ['iqMinHigh', 'Minimalna asysta przy szybkim kręceniu', 'Minimum Iq przy ≥60 obr/min']]) {
         grid.appendChild(slider({ id: `evdV3-${key}`, label, aria, technical: key === 'iqMinLow' ? 'Iq · do 30 obr/min' : 'Iq · od 60 obr/min',
             help: key === 'iqMinLow' ? 'Minimum do 30 obr/min, dalej rośnie liniowo do wartości przy 60 obr/min. Procent odnosi się do 700 Iq; pozostałe limity nadal działają.' : 'Minimum od 60 obr/min. Procent odnosi się do 700 Iq; pozostałe limity nadal ograniczają prąd.',
@@ -809,7 +828,7 @@ function riderSection() {
         set: (v) => { hold.tHold100ms = Math.round(v * 10); }, badge: (v) => `${fmtNum(v, 1)} s`, kind: 'timeout', disabled: !read || !holdSupported }));
     const errors = node('div', 'form-hint'); errors.id = 'evdV3RiderErrors';
     const actions = node('div', 'evd-v3-actions');
-    actions.append(button('Fabryczne na ekranie', 'btn btn-secondary btn-sm', () => { model.rider = model.rider.legacy ? P.factoryLegacyRider() : P.factoryRider(); riderEdited(); renderPanel(); }, { disabled: !read || !supported }),
+    actions.append(button('Fabryczne na ekranie', 'btn btn-secondary btn-sm', () => { model.rider = model.rider.legacy ? P.factoryLegacyRider() : { ...P.factoryRider(), ...(model.caps?.softMin ? { hardMin: false } : {}), ...(model.caps?.fullEffortRange ? { legacyRange: false } : {}) }; riderEdited(); renderPanel(); }, { disabled: !read || !supported }),
         button('Wyślij tylko rowerzystę (do wyłączenia)', 'btn btn-secondary btn-sm', () => { void writeRider(); }, { id: 'evdV3WriteRider', disabled: !read || !supported, title: 'Test: tylko RAM, zniknie po wyłączeniu. Na stałe: „Zapisz na rowerze” u góry.' }));
     box.append(grid, errors, actions);
     if (model.caps && !supported) box.appendChild(node('div', 'evd-v3-muted', 'Ten firmware nie obsługuje ustawień rowerzysty — podgląd fabryczny.'));
@@ -974,6 +993,7 @@ function refreshRiderState() {
 }
 
 function riderEdited() {
+    P.setLegacyRange(model.rider?.legacyRange === true);
     model.saveResult = null;
     markUnsavedInRam();
     refreshRiderState();
@@ -1149,7 +1169,7 @@ const LEVEL_LABELS = Object.freeze({
 });
 const RIDER_LABELS = Object.freeze({
     riderStrengthX10kg: 'Twoja siła', mapV2: 'Nowa mapa nacisku', effortMap: 'Asysta wg wysiłku',
-    holdModel: 'Bez terkotu', iqMinLow: 'Minimum przy wolnym kręceniu', iqMinHigh: 'Minimum przy szybkim kręceniu',
+    hardMin: 'Dawne minimum wspomagania', legacyRange: 'Dawny zakres trybów', holdModel: 'Bez terkotu', iqMinLow: 'Minimum przy wolnym kręceniu', iqMinHigh: 'Minimum przy szybkim kręceniu',
     tHold100ms: 'Wyłącz po … s bez nacisku',
 });
 const SAVE_FLASH_WAIT_S = 20;
@@ -1376,6 +1396,7 @@ export function renderPanel() {
     const root = el('evdV3Panel');
     if (!root) return;
     const advanced = isAdvanced();
+    P.setLegacyRange(model.rider?.legacyRange === true);
     syncV3PowerSource();
     syncViewToggle();
     root.dataset.view = model.view;
@@ -1412,6 +1433,7 @@ export async function discoverModel() {
     if (!socketReady()) return null;
     model.caps = await clientFor().discover();
     P.setAssistCap(!!model.caps?.assistCap800);
+    P.setFullEffortRange(!!model.caps?.fullEffortRange);
     model.discovered = true;
     return model.caps;
 }
@@ -1420,6 +1442,7 @@ export async function discoverModel() {
 export async function readModelFromBike() {
     // Which objects this call read fresh from the bike; the save path requires them (review B).
     model.readOk = { levels: false, rider: false };
+    const epoch = connectionEpoch;
     await discoverModel();
     if (!model.caps?.model && !model.caps?.rider) {
         model.note = '';
@@ -1431,6 +1454,7 @@ export async function readModelFromBike() {
     if (model.caps.model) {
         try {
             const back = await clientFor().read(0, P.VIEW.CONFIGURED);
+            if (epoch !== connectionEpoch || !state.isCanConnected) throw new Error('Połączenie zostało przerwane');
             model.levels = P.cloneLevels(back.levels);
             model.baseline = P.cloneLevels(back.levels);
             model.generation = back.generation;
@@ -1446,6 +1470,7 @@ export async function readModelFromBike() {
     if (model.caps.rider) {
         try {
             const back = await clientFor().readRider(P.VIEW.CONFIGURED);
+            if (epoch !== connectionEpoch || !state.isCanConnected) throw new Error('Połączenie zostało przerwane');
             model.rider = { ...back.rider };
             model.riderBaseline = { ...back.rider };
             model.generation = back.generation;
@@ -1465,6 +1490,7 @@ export async function readModelFromBike() {
 
 async function writeLevels(first, count) {
     if (!socketReady()) return false;
+    if (!model.readOk?.levels) { addLog('ERR', 'Najpierw odczytaj poziomy z roweru.'); return false; }
     if (!v3ModelCanWrite()) {
         addLog('ERR', 'Model V3: zapis zablokowany — firmware nie zgłasza obsługi modelu.');
         return false;
@@ -1495,6 +1521,7 @@ export const writeAllLevels = () => writeLevels(1, 5);
 /** Write object 5 (rider and hardware) to RAM, with readback. */
 export async function writeRider() {
     if (!socketReady()) return false;
+    if (!model.readOk?.rider) { addLog('ERR', 'Najpierw odczytaj ustawienia rowerzysty z roweru.'); return false; }
     if (!v3RiderCanWrite()) { addLog('ERR', 'Rowerzysta i sprzęt: zapis zablokowany — firmware nie zgłasza obiektu 5 (bit 11).'); return false; }
     let result;
     try {
@@ -1518,12 +1545,37 @@ export async function writeRider() {
 
 export async function persistModel() {
     if (!canPersist()) { addLog('ERR', 'Model V3: zapis trwały zablokowany — brak obsługi w firmware.'); return false; }
-    const result = await clientFor().persist(model.generation ?? 0xFFFF);
-    if (!result.ok) { model.note = `Zapis trwały odrzucony: ${result.text}`; addLog('ERR', model.note); renderPanel(); return false; }
-    model.note = 'Zapis trwały przyjęty — sterownik zapisze we flash na postoju; sprawdź stan po zatrzymaniu.';
-    addLog('SAVE_REQ', `Model V3: ${model.note}`);
-    renderPanel();
-    return true;
+    const epoch = connectionEpoch;
+    const levels = model.caps?.model ? P.cloneLevels(model.levels) : null;
+    const rider = model.caps?.rider ? { ...model.rider } : null;
+    const fail = (why) => { model.note = `Zapis trwały niepotwierdzony: ${why}`; addLog('ERR', model.note); renderPanel(); return false; };
+    if ((levels && !model.readOk?.levels) || (rider && !model.readOk?.rider)) return fail('najpierw odczytaj ustawienia z roweru');
+    try {
+        const result = await clientFor().persist(model.generation ?? 0xFFFF);
+        if (!result.ok) return fail(result.text);
+        let clean = false;
+        for (let s = 0; s < SAVE_FLASH_WAIT_S; s++) {
+            const caps = await discoverModel();
+            if (epoch !== connectionEpoch || !state.isCanConnected) return fail('połączenie przerwane');
+            if (caps?.persistState === 0) { clean = true; break; }
+            if (caps?.persistState === 3 || caps?.persistState === 4) return fail('błąd pamięci flash sterownika');
+            await sleep(1000);
+        }
+        if (!clean) return fail('brak potwierdzenia zapisu');
+        if (levels) {
+            const back = await clientFor().read(0, P.VIEW.SAVED);
+            if (!P.levelsEqual(back.levels, levels, { schemaVersion: back.schemaVersion })) return fail('odczyt zapisanych poziomów różni się od wysłanych');
+        }
+        if (rider) {
+            const back = await clientFor().readRider(P.VIEW.SAVED);
+            if (!P.ridersEqual(back.rider, rider)) return fail('odczyt zapisanych ustawień różni się od wysłanych');
+        }
+        if (epoch !== connectionEpoch || !state.isCanConnected) return fail('połączenie przerwane');
+        model.note = 'Zapis trwały potwierdzony odczytem.';
+        addLog('SAVE_REQ', `Model V3: ${model.note}`);
+        renderPanel();
+        return true;
+    } catch (error) { return fail(error.message); }
 }
 
 async function restoreFactory() {
@@ -1558,8 +1610,8 @@ export function restoreModelFromRead() {
 
 /** What the top bar's Save… may send for the model and the rider object. */
 export const v3ModelScope = () => ({
-    writable: v3ModelCanWrite(), dirty: v3ModelIsDirty() || !model.baseline,
-    riderWritable: v3RiderCanWrite(), riderDirty: riderDirty(),
+    writable: v3ModelCanWrite() && !!model.readOk?.levels, dirty: v3ModelIsDirty() || !model.baseline,
+    riderWritable: v3RiderCanWrite() && !!model.readOk?.rider, riderDirty: riderDirty(),
 });
 
 // ---- preset file (same model, same file for people with a different bike) ---------------

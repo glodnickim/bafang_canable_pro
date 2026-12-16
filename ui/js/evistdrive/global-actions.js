@@ -147,7 +147,15 @@ async function performSave(mode) {
                 + 'gone when you switch the bike off — save permanently to keep them.');
             return;
         }
-        if (scope.model.writable || scope.model.riderWritable) await persistModel();
+        if (scope.model.writable || scope.model.riderWritable) {
+            let persisted = false;
+            try { persisted = await persistModel(); } catch (error) { addLog('ERR', error.message); }
+            if (!persisted) {
+                markUnsavedInRam();
+                addLog('ERR', 'Zapis na stałe nie powiódł się lub nie został potwierdzony. Ustawienia mogą być zapisane częściowo.');
+                return;
+            }
+        }
         const saved = await saveToFlashAndWait();
         if (!saved.ok) {
             markUnsavedInRam();
