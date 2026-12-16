@@ -460,7 +460,7 @@ socket.onmessage = (event) => {
                         state.controllerSpeedParams = parsedEvent.data;
                     }
                     // CB-022: confirm a write against what actually came back, field by field.
-                    if (state.pendingSpeedWrite) {
+                    if (state.pendingSpeedWrite && !parsedEvent.restored) {
                         const want = state.pendingSpeedWrite;
                         state.pendingSpeedWrite = null;
                         const got = state.controllerSpeedParams || {};

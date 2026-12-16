@@ -72,5 +72,20 @@ const source = (file) => { try { return fs.readFileSync(path.join(FIRMWARE, file
     r = await L.writeLegacyBlockVerified('p1', { ...p1, current_limit: 20 }, p1, bike({ ...p1 }, 'p1', { noRead: (log) => log.includes('write') }));
     check('no check read: sent but not confirmed', !r.ok && r.sent);
 
+    let reads = 0; let value = { ...p1 };
+    r = await L.writeLegacyBlockVerified('p1', { ...p1, current_limit: 20 }, p1, {
+        async read() { reads++; return reads === 2 ? { ...p1, current_limit: 20 } : { ...value }; },
+        async write() { value = { ...p1, current_limit: 15 }; },
+    });
+    check('one stale answer with the wanted value is not a confirmation', !r.ok && /has 15 A/.test(r.reason), r.reason);
+    let up = true; io = bike({ ...p1 }); const write = io.write; io.alive = () => up; io.write = async (v) => { await write(v); up = false; };
+    r = await L.writeLegacyBlockVerified('p1', { ...p1, current_limit: 20 }, p1, io);
+    check('link lost after the write: not confirmed', !r.ok && r.sent && r.back === null, r.reason);
+    up = false; io.log.length = 0; r = await L.writeLegacyBlockVerified('p1', { ...p1, current_limit: 20 }, p1, io);
+    check('link lost before the write: nothing sent', !r.ok && !r.sent && !io.log.includes('write'));
+    io = bike({ ...p1 }); io.write = async () => { throw new Error('socket closed'); };
+    r = await L.writeLegacyBlockVerified('p1', { ...p1, current_limit: 20 }, p1, io);
+    check('send throws: reported as not confirmed', !r.ok && r.sent && r.reason === 'socket closed');
+
     if (failures) { console.error(`legacy_save: ${failures} failure(s)`); process.exitCode = 1; } else console.log('legacy_save: all checks passed');
 })().catch((e) => { console.error(e); process.exitCode = 1; });

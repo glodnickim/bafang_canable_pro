@@ -105,11 +105,24 @@ export function describeLegacyChanges(block, values, reference) {
 export const describeLegacyValues = (block, values, keys) => keys
     .map((key) => `${FIELDS[block][key].label} ${showLegacyValue(block, key, values[key])}`).join(', ');
 
+// A read answer carries no request number, so a late answer to an earlier request, or to another
+// client's, looks like ours. Only two answers in a row that agree count as what the bike holds.
+async function readSettled(block, io) {
+    let previous = await io.read();
+    for (let i = 0; i < 3 && previous; i++) {
+        const next = await io.read();
+        if (next && !changedLegacyKeys(block, next, previous).length) return next;
+        previous = next;
+    }
+    return null;
+}
+
 /**
  * Write one legacy block and prove it arrived: fresh read, overlay only the edited fields,
  * range check, write, readback, compare.
  *
  * io.read()      -> the block as the controller holds it now, or null when there is no answer
+ * io.alive()     -> false once the connection it all started on is gone
  * io.write(obj)  -> send the complete block
  * io.refused()   -> true when the controller answered the write with ERROR_ACK
  *
@@ -123,15 +136,23 @@ export async function writeLegacyBlockVerified(block, draft, baseline, io) {
     if (early.length) return { ok: false, sent: false, back: null, keys, reason: early.join('; ') };
     // P1 is one fixed 64-byte block: every field goes out, edited or not. Taking the rest from a
     // fresh read keeps an old screen from undoing something changed on the bike meanwhile.
+    const alive = () => io.alive?.() !== false;
     const fresh = await io.read();
+    if (!alive()) return { ok: false, sent: false, back: null, keys, reason: 'the connection was interrupted, so nothing was sent' };
     if (!fresh) return { ok: false, sent: false, back: null, keys, reason: 'could not read the current values first, so nothing was sent' };
     const wanted = { ...fresh };
     keys.forEach((key) => { wanted[key] = draft[key]; });
     if (!changedLegacyKeys(block, wanted, fresh).length) return { ok: true, sent: false, back: fresh, keys };
     const errors = legacyRangeErrors(block, wanted, keys);
     if (errors.length) return { ok: false, sent: false, back: fresh, keys, reason: errors.join('; ') };
-    await io.write(wanted);
-    const back = await io.read();
+    let back = null;
+    try {
+        await io.write(wanted);
+        back = await readSettled(block, io);
+    } catch (error) {
+        return { ok: false, sent: true, back: null, keys, reason: error.message };
+    }
+    if (!alive()) return { ok: false, sent: true, back: null, keys, reason: 'the connection was interrupted before the check' };
     if (!back) return { ok: false, sent: true, back: null, keys, reason: 'sent, but the controller did not answer the check read' };
     const wrong = legacyMismatches(block, wanted, back);
     if (wrong.length) {

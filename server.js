@@ -996,23 +996,6 @@ const wss = new WebSocket.Server({ server });
 		}
 		return false;
 	}
-	async function handleBackupRestoreCommand(messageString) {
-		if (!messageString.startsWith('RESTORE_BACKUP:')) return false;
-		const allDataJson = messageString.substring('RESTORE_BACKUP:'.length);
-		try {
-			const allData = JSON.parse(allDataJson);
-			if (allData && typeof allData === 'object') {
-				for (const paramData of Object.values(allData)) {
-					// `restored` keeps the UI from taking file contents for a reading from the bike.
-					broadcastToClients(`BAFANG_DATA: ${JSON.stringify({ ...paramData, restored: true })}`);
-					await new Promise(resolve => setTimeout(resolve, 200));
-				}
-			}
-		} catch (e) {
-			console.error('Error parsing RESTORE_BACKUP JSON:', e);
-		}
-		return true;
-	}
 
 
 	const v3ConfigTransport = createV3ConfigTransport(canbus);
@@ -1077,7 +1060,6 @@ const wss = new WebSocket.Server({ server });
 				if (!handled) handled = await handleLogEnabledSniffer(messageString);
 				if (!handled) handled = await handleStartRideLogger(ws, messageString);
 				if (!handled) handled = await handleStopRideLogger(messageString);
-				if (!handled) handled = await handleBackupRestoreCommand(messageString);
 				if (!handled) handled = await handleQs1Commands(ws, messageString);
 				if (!handled) handled = stopTraceService.handle(ws, messageString);
 

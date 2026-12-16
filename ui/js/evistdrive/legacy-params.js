@@ -958,9 +958,13 @@ async function readLegacyBlock(block) {
  * was sent but not confirmed. The caller does the talking.
  */
 export async function writeLegacyBlocks() {
-    const received = state.ebicsCompatibilityReceived || {};
+    const received = state.ebicsCompatibilityReceived;
+    if (!received) return { ok: true, written: [], uncertain: [] };
     const written = [];
     const draft = ensureDraft();
+    // A lost link replaces this object (detection.js): after that the answers may come from
+    // another bike, and nothing here may be sent to it or believed from it.
+    const alive = () => state.isCanConnected && state.ebicsCompatibilityReceived === received;
     legacySaveRunning = true;
     try {
         for (const block of ['p1', 'speed']) {
@@ -968,8 +972,10 @@ export async function writeLegacyBlocks() {
             const io = LEGACY_IO[block];
             const edited = clone(draft[block]);
             let sentAt = 0;
+            if (!alive()) return { ok: false, written, uncertain: [], reason: `${io.name}: the connection was interrupted` };
             const result = await writeLegacyBlockVerified(block, edited, legacyBaseline[block], {
-                read: () => readLegacyBlock(block),
+                alive,
+                read: () => (alive() ? readLegacyBlock(block) : null),
                 write: async (values) => {
                     const payload = { ...values };
                     delete payload._rawBytes;

@@ -1248,7 +1248,7 @@ export function refreshSaveBar() {
 
 /** The one save: send what changed, make it permanent, read it back, report in one line. */
 export async function saveToBike() {
-    if (!socketReady() || model.saving) return false;
+    if (!socketReady() || model.saving || state.bikeBusy) return false;
     const changes = pendingChanges();
     if (!changes.length) return true;
     const errors = model.riderBaseline ? P.validateRider(model.rider) : [];
@@ -1607,6 +1607,9 @@ export function restoreModelFromRead() {
     renderPanel();
     return model.baseline ? 'eVistDrive Profiles (jak odczytano)' : 'eVistDrive Profiles (preset fabryczny)';
 }
+
+/** True while the Profiles tab's own save is running. */
+export const v3Saving = () => !!model.saving;
 
 /** The V3 objects as last read from this bike, for the backup file; null = nothing read. */
 export function modelForBackup() {

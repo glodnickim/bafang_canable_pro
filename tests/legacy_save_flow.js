@@ -25,7 +25,7 @@ const STUBS = {
     '../shared.js': `const T=globalThis.__T; export const state=T.state, socket=T.socket; export const addLog=(...a)=>T.logs.push(a), syncAllDeviceInfo=()=>{}, sendCustomFrame=()=>{}, encodeToHex=()=>'', helpBadge=()=>null, isEbicsConnected=()=>true; export const wheelDiameterTable=${wheels}, errorDescriptions={}, errorRecommendations={}; export const delay=()=>Promise.resolve(); export const waitFor=async(p)=>{await null; return p();};`,
     './common.js': `const T=globalThis.__T; export const el=()=>null, socketReady=()=>true, updateFieldDisplays=()=>{}, registerFieldDisplay=()=>{}, markReadNeeded=()=>{}; export const writeBankAndWait=async()=>{T.sent.push('BANK'); return T.bankOk?{ok:true}:{ok:false,reason:'rejected'};}; export const writeTuningAndWait=async()=>({ok:true}), saveToFlashAndWait=async()=>{T.sent.push('SAVE_BANKS'); return T.saveOk?{ok:true}:{ok:false,reason:'rejected'};};`,
     './editable-chart.js': 'export const chartHost=()=>null, frozenAxis=()=>null, drawEditable=()=>{}, handleTraces=()=>[], fieldHandle=()=>null, handleEditor=()=>null;',
-    './v3-model-panel.js': `const T=globalThis.__T; export const readModelFromBike=async()=>true, restoreModelFromRead=()=>'', v3ModelScope=()=>({writable:true,dirty:true,riderWritable:false,riderDirty:false}), writeAllLevels=async()=>{T.sent.push('V3');return true;}, writeRider=async()=>true, persistModel=async()=>T.persistOk;`,
+    './v3-model-panel.js': `const T=globalThis.__T; export const readModelFromBike=async()=>true, restoreModelFromRead=()=>'', v3ModelScope=()=>({writable:true,dirty:true,riderWritable:false,riderDirty:false}), writeAllLevels=async()=>{if(T.v3Throws) throw Error('socket closed'); T.sent.push('V3');return true;}, writeRider=async()=>true, persistModel=async()=>{T.sent.push('PERSIST');return T.persistOk;}, v3Saving=()=>false;`,
     './dynamics.js': "export const restoreTuningFromRead=()=>'';",
     './limits.js': 'export const writeSocFullThreshold=()=>null, pendingSocFullVolts=()=>null;',
 };
@@ -100,9 +100,28 @@ mod.registerHooks({
     T.persistOk = false; log = await save();
     check('V3 persist refused: no success, marked unsaved', !/Accepted as permanent/.test(log) && A.unsavedInRam && !wrote('SAVE_BANKS'), log);
     T.persistOk = true;
+    log = await save();
+    check('... and saving again makes it permanent', wrote('PERSIST') && /Accepted as permanent/.test(log) && !A.unsavedInRam, log);
+
+    draft().p1.current_limit = 22; T.v3Throws = true;
+    log = await save();
+    check('exception mid-save: still says what is permanent and what is not', /interrupted: socket closed/.test(log) && /Already stored permanently: limits and system/.test(log)
+        && /Active until power-off only: bank 1, bank 2/.test(log) && !S.bikeBusy, log);
+    T.v3Throws = false;
+
+    draft().p1.current_limit = 24; const answer = T.onSend;
+    T.onSend = (text) => { answer(text); if (text.startsWith('WRITE_LONG_P1:')) { S.ebicsCompatibilityReceived = {}; } };
+    log = await save();
+    check('link lost mid-save (possibly another bike): no success, save stops', /connection was interrupted/.test(log) && !/Stored and|Accepted/.test(log) && !wrote('V3'), log);
+    T.onSend = answer; await readAll();
+
+    S.bikeBusy = 'reading'; log = await save();
+    check('a save does not start during a read', T.sent.length === 0 && /Still reading/.test(log), log);
+    S.bikeBusy = null;
 
     T.saveOk = false; log = await save();
-    check('SAVE_BANKS refused: no success', !/Accepted as permanent/.test(log) && A.unsavedInRam, log);
+    check('SAVE_BANKS refused: no success, V3 reported as already permanent', !/Accepted as permanent/.test(log) && A.unsavedInRam
+        && /Already stored permanently: V3 modes/.test(log) && !/only:[^.]*V3/.test(log), log);
     T.saveOk = true;
 
     draft().speed.speed_limit = 30; draft().speed.circumference = 2100;

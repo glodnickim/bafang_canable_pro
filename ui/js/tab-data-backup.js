@@ -5,7 +5,7 @@ import {
     autoPopup, addLog,
 } from './shared.js';
 import { buildBackup, parseBackup, backupContents } from './backup-file.js';
-import { modelForBackup, loadModelFromBackup } from './evistdrive/v3-model-panel.js';
+import { modelForBackup, loadModelFromBackup, v3Saving } from './evistdrive/v3-model-panel.js';
 
 backupElements.createBackupButton.onclick = () => {
     if (Object.keys(state.allEventsStore).length === 0) {
@@ -41,8 +41,17 @@ backupElements.restoreBackupButton.onclick = () => {
             alert(error.message);
             return;
         }
+        // File contents must never stand in for an answer the bike still owes.
+        if (state.bikeBusy || v3Saving()) {
+            alert('The app is reading from or saving to the bike. Wait until it finishes, then load the file.');
+            return;
+        }
         clearAllInputs();
-        socket.send(`RESTORE_BACKUP:${JSON.stringify(backup.events)}`);
+        // Fed straight into this window. It used to go through the server, which sent it to every
+        // open window. `restored` keeps it from being taken for a reading from the bike.
+        Object.values(backup.events).forEach((event) => {
+            socket.onmessage({ data: `BAFANG_DATA: ${JSON.stringify({ ...event, restored: true })}` });
+        });
         fileInput.value = "";
         const v3 = loadModelFromBackup(backup.v3);
         const { present, missing } = backupContents(backup);

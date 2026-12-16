@@ -32,7 +32,7 @@ import {
     syncAllCompatibilityData, writeLegacyBlocks, pendingLegacyChanges, restoreLegacyDraft, LONG_WRITE_GAP_MS,
 } from './legacy-params.js';
 import {
-    readModelFromBike, restoreModelFromRead, v3ModelScope, writeAllLevels, writeRider, persistModel,
+    readModelFromBike, restoreModelFromRead, v3ModelScope, v3Saving, writeAllLevels, writeRider, persistModel,
 } from './v3-model-panel.js';
 import { restoreTuningFromRead } from './dynamics.js';
 import { writeSocFullThreshold, pendingSocFullVolts } from './limits.js';
@@ -61,7 +61,19 @@ function refreshUnsavedBadge() {
 /* ── Reading ────────────────────────────────────────────────────────────────────────── */
 
 async function readEverything() {
-    if (!socketReady()) return;
+    if (!socketReady() || bikeBusy()) return;
+    state.bikeBusy = 'reading';
+    try { await readEverythingNow(); } finally { state.bikeBusy = null; }
+}
+
+// One conversation with the bike at a time; a second one would take the first one's answers.
+function bikeBusy() {
+    const what = state.bikeBusy || (v3Saving() ? 'saving' : null);
+    if (what) addLog('WARN', `Still ${what} — wait until it finishes.`);
+    return !!what;
+}
+
+async function readEverythingNow() {
     addLog('REQ', 'Reading everything from the controller...');
     socket.send('READ_BANK:0');
     await new Promise((resolve) => setTimeout(resolve, 400));
@@ -99,8 +111,7 @@ function writeScope() {
 }
 
 // `reached` lists what is already active in controller RAM, also when a later step fails.
-async function writeRideSettings(scope) {
-    const reached = [];
+async function writeRideSettings(scope, reached) {
     const stop = (reason) => ({ ok: false, reason, reached });
     for (const index of scope.banks) {
         const written = await writeBankAndWait(state.lastBanks[index]);
@@ -137,13 +148,15 @@ function leftBehind(stored, uncertain, reached) {
 }
 
 async function performSave(mode) {
-    if (!socketReady()) return;
+    if (!socketReady() || bikeBusy()) return;
     const scope = writeScope();
+    state.bikeBusy = 'saving';
     // Reading during a save would clear the very answers the save is waiting for.
     const buttons = [el('evdSaveButton'), el('evdReadAllButton'), el('evdUndoButton')].filter(Boolean);
     buttons.forEach((button) => { button.disabled = true; });
     const stored = [];
     const uncertain = [];
+    const reached = []; // in controller RAM, gone at power-off
     try {
         if (mode === 'permanent') {
             if (scope.legacyChanges.length) {
@@ -164,10 +177,10 @@ async function performSave(mode) {
         // the bank and keep its old settings. This is the whole reason a single save action
         // needs pacing that six separate buttons never did.
         await new Promise((resolve) => setTimeout(resolve, LONG_WRITE_GAP_MS));
-        const ride = await writeRideSettings(scope);
+        const ride = await writeRideSettings(scope, reached);
         if (!ride.ok) {
-            if (ride.reached.length) markUnsavedInRam();
-            addLog('ERR', `Stopped: ${ride.reason}. ${leftBehind(stored, uncertain, ride.reached)}`);
+            if (reached.length) markUnsavedInRam();
+            addLog('ERR', `Stopped: ${ride.reason}. ${leftBehind(stored, uncertain, reached)}`);
             return;
         }
         if (mode === 'temporary') {
@@ -181,21 +194,28 @@ async function performSave(mode) {
             try { persisted = await persistModel(); } catch (error) { addLog('ERR', error.message); }
             if (!persisted) {
                 markUnsavedInRam();
-                addLog('ERR', `Making the V3 settings permanent failed or was not confirmed. ${leftBehind(stored, uncertain, ride.reached)}`);
+                addLog('ERR', `Making the V3 settings permanent failed or was not confirmed. ${leftBehind(stored, uncertain, reached)}`);
                 return;
             }
+            // persistModel() read these back from flash, so a later failure no longer touches them.
+            stored.push('V3 modes and rider settings');
+            ['V3 modes', 'V3 rider'].forEach((name) => { if (reached.includes(name)) reached.splice(reached.indexOf(name), 1); });
         }
         const saved = await saveToFlashAndWait();
         if (!saved.ok) {
             markUnsavedInRam();
-            addLog('ERR', `Everything reached the controller, but making it permanent was refused (${saved.reason}). ${leftBehind(stored, uncertain, ride.reached)}`);
+            addLog('ERR', `Everything reached the controller, but making it permanent was refused (${saved.reason}). ${leftBehind(stored, uncertain, reached)}`);
             return;
         }
         unsavedInRam = false;
         refreshUnsavedBadge();
         addLog('SAVE_REQ', 'Accepted as permanent — the controller performs the flash write at '
             + 'full standstill. Stop the bike completely for a moment.');
+    } catch (error) {
+        if (reached.length) markUnsavedInRam();
+        addLog('ERR', `The save was interrupted: ${error.message}. ${leftBehind(stored, uncertain, reached)} Read from the bike before trying again.`);
     } finally {
+        state.bikeBusy = null;
         buttons.forEach((button) => { button.disabled = false; });
     }
 }
@@ -249,7 +269,9 @@ function buildScopeList(scope, mode) {
     if (!included.length) {
         const warn = document.createElement('div');
         warn.className = 'evd-save-scope-title is-skipped';
-        warn.textContent = 'Nothing has been read from this bike yet, so there is nothing safe to send. Press "Read from bike" first.';
+        warn.textContent = scope.legacy
+            ? 'Nothing to send with this option.'
+            : 'Nothing has been read from this bike yet, so there is nothing safe to send. Press "Read from bike" first.';
         wrap.appendChild(warn);
     }
     return wrap;
