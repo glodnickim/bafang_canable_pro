@@ -7,9 +7,12 @@ import { el, setText, socketReady } from './common.js';
 
 // FW-018: full-charge pack-voltage threshold (100% anchor). It travels in the system
 // status frame (0x6028) but belongs here — it is what the rider's 100% actually means.
-export function updateSocFullUI(s) {
+let lastReadVolts = null;
+
+export function updateSocFullUI(s, { fromFile = false } = {}) {
     if (!s) return;
     const v = s.soc_full_pack_v; // volts, or null when unset / unavailable (old firmware)
+    lastReadVolts = fromFile ? null : v ?? null;
     setText('ebicsSocFullActive', v == null
         ? (s.soc_full_pack_mv === null ? 'Unavailable (older firmware)' : 'Not set')
         : `${v.toFixed(1)} V`);
@@ -27,10 +30,18 @@ export function updateSocFullUI(s) {
  *
  * Returns what it did, for the caller's one summary. Never talks to the user itself.
  */
-export function writeSocFullThreshold() {
-    const raw = el('ebicsSocFullInput')?.value;
-    const volts = parseFloat(raw);
+
+/** The threshold typed in the box when it differs from what the bike reported, else null. */
+export function pendingSocFullVolts() {
+    const volts = parseFloat(el('ebicsSocFullInput')?.value);
     if (!(volts >= 20 && volts <= 90)) return null;
+    // The box shows one decimal, so that is the resolution at which it can have been changed.
+    return lastReadVolts !== null && volts.toFixed(1) === lastReadVolts.toFixed(1) ? null : volts;
+}
+
+export function writeSocFullThreshold() {
+    const volts = pendingSocFullVolts();
+    if (volts === null) return null;
     socket.send(`SET_SOC_FULL:${Math.round(volts * 100)}`); // V -> units of 10 mV
     addLog('REQ', `Full-charge voltage -> ${volts.toFixed(1)} V (the controller stores it at standstill)`);
     return `full-charge voltage ${volts.toFixed(1)} V`;

@@ -1,3 +1,4 @@
+import { eventStoreKey } from './backup-file.js';
 import { stopTraceNoteStatus } from './evistdrive/stop-trace-panel.js';
 // websocket.js — ES Module
 import {
@@ -187,7 +188,7 @@ socket.onmessage = (event) => {
             : message;
         try {
             const parsedEvent = JSON.parse(jsonString);
-            state.allEventsStore[parsedEvent.type] = parsedEvent;
+            state.allEventsStore[eventStoreKey(parsedEvent)] = parsedEvent;
 
             const typesToSkipInUILog = [
                 'sensor_realtime',
@@ -221,6 +222,8 @@ socket.onmessage = (event) => {
                 // deliberately unavailable function looks identical to a broken one. The
                 // emitting side already carries cmdCode/subCode - show them.
                 case 'error_ack': if (parsedEvent.data) {
+                    // Lets a save say "refused" instead of only "differs" (legacy-params.js).
+                    state.lastErrorAck = { cmdCode: parsedEvent.cmdCode, subCode: parsedEvent.subCode, at: Date.now() };
                     const hex = (v) => Number(v || 0).toString(16).toUpperCase().padStart(2, '0');
                     const which = parsedEvent.cmdCode !== undefined
                         ? ` (0x${hex(parsedEvent.cmdCode)}${hex(parsedEvent.subCode)})` : '';
@@ -339,7 +342,7 @@ socket.onmessage = (event) => {
                 case 'controller_system':
                     if (parsedEvent.data && !parsedEvent.data.parseError) {
                         state.lastSystem = parsedEvent.data;
-                        updateSocFullUI(parsedEvent.data);
+                        updateSocFullUI(parsedEvent.data, { fromFile: parsedEvent.restored === true });
                     } else {
                         addLog('ERR', `System status failed: ${parsedEvent.data?.error}`);
                     }
@@ -575,7 +578,7 @@ socket.onmessage = (event) => {
             if (needsStartRampChartUpdate) updateStartRampChartUnified(false);
             if (needsPasChartUpdateM820) updatePasCurvesChartUnified(true);
             if (needsStartRampChartUpdateM820) updateStartRampChartUnified(true);
-            updateEbicsUI(parsedEvent.type);
+            updateEbicsUI(parsedEvent.type, { fromFile: parsedEvent.restored === true });
 
         } catch (e) {
             console.error("Error processing BAFANG_DATA:", e);

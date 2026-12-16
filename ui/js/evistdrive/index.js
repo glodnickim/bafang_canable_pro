@@ -32,9 +32,9 @@ export { updateTorqueCalUI } from './torque.js';
 export { updateDiagUI } from './system.js';
 export { updateSocFullUI } from './limits.js';
 
-export function updateEbicsUI(eventType = '') {
+export function updateEbicsUI(eventType = '', options = {}) {
     if (!isEbicsUIAvailable()) return;
-    updateLegacyParamsUI(eventType);
+    updateLegacyParamsUI(eventType, options);
     const fullUpdate = !eventType;
     if (fullUpdate || ['controller_realtime_0', 'controller_realtime_1', 'controller_state', 'sensor_realtime', 'display_realtime', 'controller_bank'].includes(eventType)) {
         updateLiveSummary(eventType);

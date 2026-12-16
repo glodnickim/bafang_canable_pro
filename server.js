@@ -1003,7 +1003,8 @@ const wss = new WebSocket.Server({ server });
 			const allData = JSON.parse(allDataJson);
 			if (allData && typeof allData === 'object') {
 				for (const paramData of Object.values(allData)) {
-					broadcastToClients(`BAFANG_DATA: ${JSON.stringify(paramData)}`);
+					// `restored` keeps the UI from taking file contents for a reading from the bike.
+					broadcastToClients(`BAFANG_DATA: ${JSON.stringify({ ...paramData, restored: true })}`);
 					await new Promise(resolve => setTimeout(resolve, 200));
 				}
 			}

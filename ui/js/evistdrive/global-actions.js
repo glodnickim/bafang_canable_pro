@@ -24,16 +24,18 @@
 //   Legacy blocks    the controller commits P1/speed to permanent storage the moment it
 //                    receives them. They CANNOT be tried temporarily, so the temporary mode
 //                    leaves them alone and the dialog says so rather than pretending.
+//                    Only edited blocks are sent, and each is read back and compared: the
+//                    controller acknowledges a value it then replaces with a default.
 import { state, socket, addLog, syncAllDeviceInfo } from '../shared.js';
 import { el, socketReady, writeBankAndWait, writeTuningAndWait, saveToFlashAndWait } from './common.js';
 import {
-    syncAllCompatibilityData, writeLegacyBlocks, restoreLegacyDraft, LONG_WRITE_GAP_MS,
+    syncAllCompatibilityData, writeLegacyBlocks, pendingLegacyChanges, restoreLegacyDraft, LONG_WRITE_GAP_MS,
 } from './legacy-params.js';
 import {
     readModelFromBike, restoreModelFromRead, v3ModelScope, writeAllLevels, writeRider, persistModel,
 } from './v3-model-panel.js';
 import { restoreTuningFromRead } from './dynamics.js';
-import { writeSocFullThreshold } from './limits.js';
+import { writeSocFullThreshold, pendingSocFullVolts } from './limits.js';
 
 // Set when something reaches controller RAM, cleared once it has been made permanent.
 // This is the honest definition: RAM contents differ from what survives a power cycle.
@@ -89,47 +91,73 @@ function writeScope() {
     return {
         banks,
         tuning: !!state.tuningSynced,
-        legacy: !!state.ebicsCompatibilityReceived?.p1,
+        legacy: !!(state.ebicsCompatibilityReceived?.p1 || state.ebicsCompatibilityReceived?.speed),
+        legacyChanges: pendingLegacyChanges(),
+        socFull: pendingSocFullVolts(),
         model: v3ModelScope(),
     };
 }
 
+// `reached` lists what is already active in controller RAM, also when a later step fails.
 async function writeRideSettings(scope) {
+    const reached = [];
+    const stop = (reason) => ({ ok: false, reason, reached });
     for (const index of scope.banks) {
         const written = await writeBankAndWait(state.lastBanks[index]);
-        if (!written.ok) return { ok: false, reason: `bank ${index + 1} was not written (${written.reason})` };
+        if (!written.ok) return stop(`bank ${index + 1} was not written (${written.reason})`);
+        reached.push(`bank ${index + 1}`);
         addLog('ACK', `Bank ${index + 1} written to controller memory.`);
     }
     // The V3 model only goes out where firmware reported the capability; never on old firmware.
     if (scope.model.writable && scope.model.dirty) {
-        if (!(await writeAllLevels())) return { ok: false, reason: 'the V3 model was not written' };
+        if (!(await writeAllLevels())) return stop('the V3 model was not written');
+        reached.push('V3 modes');
     }
     // Object 5 (rider and hardware) likewise only with capability bit 11.
     if (scope.model.riderWritable && scope.model.riderDirty) {
-        if (!(await writeRider())) return { ok: false, reason: 'the V3 rider settings were not written' };
+        if (!(await writeRider())) return stop('the V3 rider settings were not written');
+        reached.push('V3 rider');
     }
     if (scope.tuning) {
         const written = await writeTuningAndWait(state.lastTuning);
-        if (!written.ok) return { ok: false, reason: `the ride-feel tuning was not written (${written.reason})` };
+        if (!written.ok) return stop(`the ride-feel tuning was not written (${written.reason})`);
+        reached.push('ride-feel tuning');
         addLog('ACK', 'Ride-feel tuning written to controller memory.');
     }
-    return { ok: true };
+    return { ok: true, reached };
+}
+
+// Said after every failure: what the bike keeps from this save, and what it may keep.
+function leftBehind(stored, uncertain, reached) {
+    const parts = [];
+    if (stored.length) parts.push(`Already stored permanently: ${stored.join('; ')}.`);
+    if (uncertain.length) parts.push(`Not confirmed, may be stored: ${uncertain.join('; ')} — read from the bike to check.`);
+    if (reached.length) parts.push(`Active until power-off only: ${reached.join(', ')}.`);
+    return parts.length ? parts.join(' ') : 'Nothing was changed on the bike.';
 }
 
 async function performSave(mode) {
     if (!socketReady()) return;
     const scope = writeScope();
-    const button = el('evdSaveButton');
-    if (button) button.disabled = true;
+    // Reading during a save would clear the very answers the save is waiting for.
+    const buttons = [el('evdSaveButton'), el('evdReadAllButton'), el('evdUndoButton')].filter(Boolean);
+    buttons.forEach((button) => { button.disabled = true; });
+    const stored = [];
+    const uncertain = [];
     try {
         if (mode === 'permanent') {
-            if (scope.legacy) {
+            if (scope.legacyChanges.length) {
                 const legacy = await writeLegacyBlocks();
-                legacy.written.forEach((what) => addLog('ACK', `${what}: written permanently.`));
+                legacy.written.forEach((what) => addLog('ACK', `Stored and checked by reading back: ${what}.`));
+                stored.push(...legacy.written);
+                if (!legacy.ok) {
+                    addLog('ERR', `Stopped: ${legacy.reason}. ${leftBehind(stored, legacy.uncertain, [])} The remaining settings were not sent.`);
+                    return;
+                }
             }
             // Its own command, outside every parameter block — see limits.js.
             const soc = writeSocFullThreshold();
-            if (soc) addLog('ACK', `${soc}: sent.`);
+            if (soc) { uncertain.push(soc); addLog('REQ', `${soc}: sent, not confirmed by a readback.`); }
         }
         // The bank blobs are 255 bytes of multi-frame each, and the controller has ONE
         // multi-frame channel: anything still streaming when a bank starts makes it error-ACK
@@ -138,7 +166,8 @@ async function performSave(mode) {
         await new Promise((resolve) => setTimeout(resolve, LONG_WRITE_GAP_MS));
         const ride = await writeRideSettings(scope);
         if (!ride.ok) {
-            addLog('ERR', `Stopped: ${ride.reason}. Nothing was made permanent.`);
+            if (ride.reached.length) markUnsavedInRam();
+            addLog('ERR', `Stopped: ${ride.reason}. ${leftBehind(stored, uncertain, ride.reached)}`);
             return;
         }
         if (mode === 'temporary') {
@@ -152,14 +181,14 @@ async function performSave(mode) {
             try { persisted = await persistModel(); } catch (error) { addLog('ERR', error.message); }
             if (!persisted) {
                 markUnsavedInRam();
-                addLog('ERR', 'Zapis na stałe nie powiódł się lub nie został potwierdzony. Ustawienia mogą być zapisane częściowo.');
+                addLog('ERR', `Making the V3 settings permanent failed or was not confirmed. ${leftBehind(stored, uncertain, ride.reached)}`);
                 return;
             }
         }
         const saved = await saveToFlashAndWait();
         if (!saved.ok) {
             markUnsavedInRam();
-            addLog('ERR', `Everything reached the controller, but making it permanent was refused (${saved.reason}). It will be lost at power-off.`);
+            addLog('ERR', `Everything reached the controller, but making it permanent was refused (${saved.reason}). ${leftBehind(stored, uncertain, ride.reached)}`);
             return;
         }
         unsavedInRam = false;
@@ -167,7 +196,7 @@ async function performSave(mode) {
         addLog('SAVE_REQ', 'Accepted as permanent — the controller performs the flash write at '
             + 'full standstill. Stop the bike completely for a moment.');
     } finally {
-        if (button) button.disabled = false;
+        buttons.forEach((button) => { button.disabled = false; });
     }
 }
 
@@ -186,8 +215,10 @@ function describeScope(scope, mode) {
     if (scope.tuning) included.push('the whole-bike ride-feel tuning');
     else skipped.push('the whole-bike ride-feel tuning — never read from this bike');
     if (mode === 'permanent') {
-        if (scope.legacy) included.push('limits, speed, motor and system settings');
-        else skipped.push('limits, speed, motor and system settings — never read from this bike');
+        if (scope.legacyChanges.length) included.push(`limits, speed and system — only what you changed: ${scope.legacyChanges.join(', ')}`);
+        else if (scope.legacy) skipped.push('limits, speed, motor and system settings — nothing changed');
+        if (scope.socFull !== null) included.push(`full-charge voltage ${scope.socFull.toFixed(1)} V`);
+        if (!scope.legacy) skipped.push('limits, speed, motor and system settings — never read from this bike');
     } else {
         skipped.push('limits, speed, motor and system settings — the controller always stores '
             + 'these permanently, so they cannot be tried out');
@@ -254,7 +285,8 @@ function openSaveDialog() {
     if (dialog.style.display !== 'none') { closeSaveDialog(); return; }
 
     const scope = writeScope();
-    const anythingToSend = scope.banks.length > 0 || scope.tuning || scope.legacy || scope.model.writable;
+    const anythingToSend = scope.banks.length > 0 || scope.tuning || scope.legacyChanges.length > 0
+        || scope.socFull !== null || scope.model.writable || scope.model.riderWritable;
 
     const heading = document.createElement('div');
     heading.className = 'evd-save-title';
@@ -273,7 +305,7 @@ function openSaveDialog() {
         {
             mode: 'permanent',
             title: 'Keep it — save permanently',
-            detail: 'Everything above, plus limits, speed, motor and system settings, and the '
+            detail: 'Everything above, plus changed limits, speed, motor and system settings, and the '
                 + 'controller is told to commit it. It performs the flash write at full '
                 + 'standstill, so stop the bike completely for a moment afterwards.',
         },

@@ -30,6 +30,9 @@ import { markUnsavedInRam } from './global-actions.js';
 import {
     chartHost, frozenAxis, drawEditable, handleTraces, fieldHandle, handleEditor,
 } from './editable-chart.js';
+import {
+    LEGACY_RANGES, legacyFieldKeys, changedLegacyKeys, describeLegacyChanges, describeLegacyValues, writeLegacyBlockVerified,
+} from './legacy-save.js';
 
 const LIMP_FLOOR_PCT = 30;
 const LIMP_STAGE2_PCT = 15;
@@ -126,9 +129,16 @@ function ensureDraft() {
     return state.ebicsCompatibilityDraft;
 }
 
-function captureEvent(eventType) {
+// What the controller held at the last read, per block; null = never read from this bike (or the
+// screen came from a file). Edits are the difference between the draft and this.
+const legacyBaseline = { p1: null, speed: null };
+// Reads made BY the save must not overwrite the edits on screen; it settles the draft itself.
+let legacySaveRunning = false;
+
+function captureEvent(eventType, { fromFile = false } = {}) {
     const draft = ensureDraft();
     const received = state.ebicsCompatibilityReceived;
+    if (legacySaveRunning && (eventType === 'controller_params_1' || eventType === 'controller_speed_params')) return;
     if (eventType === 'controller_params_0' && state.lastControllerP0) {
         draft.p0 = clone(state.lastControllerP0);
         received.p0 = true;
@@ -136,6 +146,7 @@ function captureEvent(eventType) {
     if (eventType === 'controller_params_1' && state.lastControllerP1) {
         draft.p1 = clone(state.lastControllerP1);
         received.p1 = true;
+        legacyBaseline.p1 = fromFile ? null : clone(state.lastControllerP1);
     }
     if (eventType === 'controller_params_2' && state.lastControllerP2) {
         draft.p2 = clone(state.lastControllerP2);
@@ -144,6 +155,7 @@ function captureEvent(eventType) {
     if (eventType === 'controller_speed_params' && state.controllerSpeedParams) {
         draft.speed = clone(state.controllerSpeedParams);
         received.speed = true;
+        legacyBaseline.speed = fromFile ? null : clone(state.controllerSpeedParams);
     }
     if (eventType === 'controller_startup_angle' && state.lastStartupAngle !== null) {
         draft.startup_angle = state.lastStartupAngle;
@@ -167,7 +179,9 @@ function sourceLabel(keys) {
     const complete = count === keys.length;
     const stale = !complete && isEbicsConnected();
     let text;
-    if (complete) text = 'Values read from controller';
+    if (['p1', 'speed'].some((key) => keys.includes(key) && received[key] && !legacyBaseline[key])) {
+        text = 'Values loaded from a file — not on the bike until you save them permanently.';
+    } else if (complete) text = 'Values read from controller';
     else if (stale) text = count
         ? `⚠ Only partly read (${count}/${keys.length}) — read again before writing, values below may be stale.`
         : '⚠ Not read from the controller yet — values below are placeholders, NOT your bike\'s real settings.';
@@ -598,16 +612,16 @@ function renderLimitsFields() {
     [
         { key: 'system_voltage', label: 'System voltage', options: voltageOptions,
             help: 'Nominal battery voltage. Used by the controller for voltage-based calculations — set it to match your actual pack, not just a round number.' },
-        { key: 'current_limit', label: 'Maximum battery current', unit: 'A', min: 1, max: 60, step: 1,
+        { key: 'current_limit', label: 'Maximum battery current', unit: 'A', ...LEGACY_RANGES.current_limit, step: 1,
             help: 'Hard ceiling on current drawn from the battery, across all assist levels and Walk Assist. Protects the battery/BMS — separate from, and on top of, the Max Power and Max Torque limits of each mode in the eVistDrive Profiles tab.' },
-        { key: 'overvoltage', label: 'Overvoltage cutoff', unit: 'V', min: 0, max: 100, step: 1,
+        { key: 'overvoltage', label: 'Overvoltage cutoff', unit: 'V', ...LEGACY_RANGES.overvoltage, step: 1,
             help: 'Controller cuts off if pack voltage rises above this (e.g. during strong regen/braking on a full battery). Set above your pack\'s true full-charge voltage, not at or below it.' },
         {
-            key: 'undervoltage_under_load', label: 'Undervoltage cutoff under load', unit: 'V', min: 0, max: 100, step: 0.1,
+            key: 'undervoltage_under_load', label: 'Undervoltage cutoff under load', unit: 'V', ...LEGACY_RANGES.undervoltage_under_load, step: 0.1,
             fromNative: (value) => value / 1000, toNative: (value) => Math.round(value * 1000),
             help: 'Controller cuts off if pack voltage sags below this while under load. Set below your pack\'s real resting voltage at low charge, but high enough to protect the cells — check your BMS/cell specs.',
         },
-        { key: 'battery_capacity', label: 'Battery capacity', unit: 'mAh', min: 100, max: 65000, step: 100,
+        { key: 'battery_capacity', label: 'Battery capacity', unit: 'mAh', ...LEGACY_RANGES.battery_capacity, step: 100,
             help: 'Nominal battery capacity, used for the range/remaining-capacity estimate shown on the display. Doesn\'t affect how the motor is driven.' },
         {
             key: 'limp_mode_soc_limit', label: 'Limp SoC stage 1 threshold', unit: '%', min: 1, max: 100, step: 1,
@@ -630,13 +644,13 @@ function renderLimitsFields() {
     [
         { key: 'coaster_brake', label: 'Legal speed-limit flag', options: [{ value: true, label: 'Enabled' }, { value: false, label: 'Disabled' }], boolean: true,
             help: 'Turns the speed limit below on or off. When Disabled, there is no speed limit. This same limit can also be lifted temporarily on the bike, without touching Canable, with a handlebar gesture (cycle the assist level Eco→0→Eco within about 2.5 s); repeating the gesture restores the limit. The gesture resets to "restored" every time the bike is switched off.' },
-        { key: 'speedmeter_magnets_number', label: 'Speed sensor pulses/revolution', min: 1, max: 255, step: 1,
+        { key: 'speedmeter_magnets_number', label: 'Speed sensor pulses/revolution', ...LEGACY_RANGES.speedmeter_magnets_number, step: 1,
             help: 'Number of speed-sensor pulses per wheel revolution. Must match your actual sensor/magnet setup — wrong here means every speed and distance reading (and the speed limit) is scaled incorrectly.' },
     ].forEach((field) => createField(speed, draft.p1, field));
-    createField(speed, draft.speed, { key: 'speed_limit', label: 'Speed limit', unit: 'km/h', min: 1, max: 99, step: 0.1,
+    createField(speed, draft.speed, { key: 'speed_limit', label: 'Speed limit', unit: 'km/h', ...LEGACY_RANGES.speed_limit, step: 0.1,
         help: 'Above this speed, assist fades out (see Legal speed-limit flag above to turn this on/off, and the handlebar gesture to lift it temporarily).' });
     createWheelField(speed, draft.speed);
-    createField(speed, draft.speed, { key: 'circumference', label: 'Wheel circumference', unit: 'mm', min: 400, max: 3000, step: 1,
+    createField(speed, draft.speed, { key: 'circumference', label: 'Wheel circumference', unit: 'mm', ...LEGACY_RANGES.circumference, step: 1,
         help: 'Wheel circumference in millimetres, used together with the speed sensor to compute speed and distance. Overrides the rough estimate from Wheel diameter above if you\'ve measured your actual tyre. Typical values: 20″=1590, 24″=1905, 26″=2050, 27.5″(650B)=2145, 28″/700C=2224, 29″=2326 — exact figure depends on tyre width, so measure yours (roll the wheel one full turn, marked point to marked point) if you want it precise.' });
 
     renderLegalLimitState(speed, draft);
@@ -797,11 +811,11 @@ function renderSystemFields() {
     if (motor) motor.innerHTML = '';
     if (ride) ride.innerHTML = '';
     [
-        { key: 'speedmeter_magnets_number', label: 'Speed sensor pulses/revolution', min: 1, max: 255, step: 1,
+        { key: 'speedmeter_magnets_number', label: 'Speed sensor pulses/revolution', ...LEGACY_RANGES.speedmeter_magnets_number, step: 1,
             help: 'Number of speed-sensor pulses per wheel revolution. Must match your actual sensor/magnet setup — wrong here means every speed and distance reading (and the speed limit) is scaled incorrectly.' },
     ].forEach((field) => createField(motor, draft.p1, field));
     [
-        { key: 'current_loading_time', label: 'PAS timeout', unit: 's', min: 0.1, max: 25.5, step: 0.1,
+        { key: 'current_loading_time', label: 'PAS timeout', unit: 's', ...LEGACY_RANGES.current_loading_time, step: 0.1,
             help: 'LIVE setting that affects riding. It is how long the pedal sensor may go without a torque/rotation signal before cadence is forced to zero and the reverse-pedalling latch clears. Very short values can falsely read as "stopped pedalling" during the normal dead-spots between pedal strokes.' },
     ].forEach((field) => createField(ride, draft.p1, field));
 }
@@ -899,51 +913,96 @@ async function syncWalkData() {
  * for anything in here. That is a property of the controller, not a choice this app makes,
  * and it is why the save dialog says so out loud.
  *
- * Limits and System both live in P1 and share `speedmeter_magnets_number`, so they go out as
- * ONE P1 frame rather than two that would each overwrite part of the other's work.
- *
- * Returns what it did instead of talking to the user: the caller is running several writes in
- * a row and has to report on all of them together.
+ * Limits and System both live in P1, so they go out as ONE P1 frame. WRITE_LONG_P1 carries a
+ * fixed 64-byte structure packed by position: a subset packs every other field from `undefined`
+ * (measured 2026-08-07: 15 A / 59 V / 22.44 V became 66 A / 8 V / 1.28 V). So the whole block is
+ * sent, but only when one of its fields was edited, on top of a fresh read.
+ */
+
+/** Edited fields per block, as text for the dialog. Nothing edited = nothing is sent. */
+export function pendingLegacyChanges() {
+    const received = state.ebicsCompatibilityReceived || {};
+    const draft = state.ebicsCompatibilityDraft;
+    const of = (block) => (draft && received[block] ? describeLegacyChanges(block, draft[block], legacyBaseline[block]) : []);
+    return [...of('p1'), ...of('speed')];
+}
+
+const LEGACY_IO = {
+    p1: {
+        read: 'READ:2:96:17', write: 'WRITE_LONG_P1', name: 'limits and system', ack: [0x60, 0x11],
+        get: () => state.lastControllerP1, set: (value) => { state.lastControllerP1 = value; },
+    },
+    speed: {
+        read: 'READ:2:50:3', write: 'WRITE_LONG_SPEED', name: 'speed limit and wheel', ack: [0x32, 0x03],
+        get: () => state.controllerSpeedParams, set: (value) => { state.controllerSpeedParams = value; },
+    },
+};
+
+async function readLegacyBlock(block) {
+    const io = LEGACY_IO[block];
+    const before = io.get();
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const answered = await readBlock(io.read, () => io.set(null), () => io.get() !== null, io.name);
+        const value = io.get();
+        // A block that did not parse, or whose checksum is wrong, is not evidence of anything.
+        if (answered && value && !value.parseError && !value.checksum_missmatch
+            && legacyFieldKeys(block).every((key) => value[key] !== undefined)) return clone(value);
+    }
+    if (io.get() === null) io.set(before); // the other tabs still show this block
+    return null;
+}
+
+/**
+ * Write the edited legacy blocks and check each one by reading it back.
+ * Returns { ok, written, uncertain, reason? }: `written` is confirmed by a readback, `uncertain`
+ * was sent but not confirmed. The caller does the talking.
  */
 export async function writeLegacyBlocks() {
     const received = state.ebicsCompatibilityReceived || {};
-    if (!received.p1) {
-        return { ok: true, written: [], skipped: ['limits and system (never read from the bike)'] };
-    }
+    const written = [];
     const draft = ensureDraft();
-    /*
-     * The WHOLE P1 block, never a subset.
-     *
-     * WRITE_LONG_P1 carries a fixed 64-byte structure and the serializer packs it by position.
-     * Hand it an object with only the ten fields one card owns and every OTHER field is packed
-     * from `undefined` — the block that comes back is not "the old values with a few changed",
-     * it is garbage. Measured on the bench 2026-08-07: a subset write turned 15 A / 59 V /
-     * 22.44 V into 66 A / 8 V / 1.28 V and switched the legal speed limit off, while the very
-     * same values sent as a complete block wrote cleanly.
-     *
-     * The draft IS the complete block — a clone of the last read, with the edited fields
-     * changed in place — so sending it whole is both correct and the smallest possible change.
-     * Fields the parser adds for its own use are dropped; the controller has no room for them.
-     */
-    const p1 = clone(draft.p1);
-    delete p1._rawBytes;
-    delete p1.checksum_missmatch;
-    socket.send(`WRITE_LONG_P1:${JSON.stringify(p1)}`);
-    const written = ['limits and system'];
-    const skipped = [];
-    if (received.speed) {
-        // The controller carries ONE multi-frame channel. Starting a second long write while
-        // the first is still streaming makes it error-ACK the newcomer — seen on the bench as
-        // `normal_ack subCode:33` immediately followed by `error_ack subCode:33`, and then a
-        // bank that never changed. The same 500 ms spacing the old per-block writes used.
-        await delay(LONG_WRITE_GAP_MS);
-        socket.send(`WRITE_LONG_SPEED:${JSON.stringify(draft.speed)}`);
-        written.push('speed limit and wheel');
-    } else {
-        skipped.push('speed limit and wheel (never read from the bike)');
+    legacySaveRunning = true;
+    try {
+        for (const block of ['p1', 'speed']) {
+            if (!received[block]) continue;
+            const io = LEGACY_IO[block];
+            const edited = clone(draft[block]);
+            let sentAt = 0;
+            const result = await writeLegacyBlockVerified(block, edited, legacyBaseline[block], {
+                read: () => readLegacyBlock(block),
+                write: async (values) => {
+                    const payload = { ...values };
+                    delete payload._rawBytes;
+                    delete payload.checksum_missmatch;
+                    sentAt = Date.now();
+                    socket.send(`${io.write}:${JSON.stringify(payload)}`);
+                    // The controller has ONE multi-frame channel: the block must be through
+                    // before the check read, or anything else, starts.
+                    await delay(LONG_WRITE_GAP_MS);
+                },
+                refused: () => state.lastErrorAck?.at >= sentAt
+                    && state.lastErrorAck.cmdCode === io.ack[0] && state.lastErrorAck.subCode === io.ack[1],
+            });
+            if (result.back) {
+                // What the bike holds is the new reference. The edit stays on screen: on success it
+                // is the same thing, on failure it must stay visible as not saved.
+                legacyBaseline[block] = clone(result.back);
+                const now = draft[block];
+                const keep = result.ok ? changedLegacyKeys(block, now, edited) : [...new Set([...result.keys, ...changedLegacyKeys(block, now, edited)])];
+                const next = clone(result.back);
+                keep.forEach((key) => { next[key] = clone(now[key]); });
+                draft[block] = next;
+            }
+            if (!result.ok) {
+                return { ok: false, written, uncertain: result.sent ? [io.name] : [], reason: `${io.name}: ${result.reason}` };
+            }
+            if (result.sent) written.push(`${io.name} (${describeLegacyValues(block, result.back, result.keys)})`);
+        }
+        return { ok: true, written, uncertain: [] };
+    } finally {
+        legacySaveRunning = false;
+        renderCompatibilityUI();
     }
-    await delay(LONG_WRITE_GAP_MS);
-    return { ok: true, written, skipped };
 }
 
 // One multi-frame transfer must finish before the next one starts; see writeLegacyBlocks().
@@ -954,10 +1013,16 @@ export const LONG_WRITE_GAP_MS = 600;
 /** Throw away on-screen edits to the legacy blocks and rebuild the draft from what was read. */
 export function restoreLegacyDraft() {
     state.ebicsCompatibilityDraft = null;
-    ensureDraft();
+    const draft = ensureDraft();
+    const received = state.ebicsCompatibilityReceived;
     captureEvent('controller_params_0');
-    captureEvent('controller_params_1');
     captureEvent('controller_params_2');
+    // From the read itself. Without this the speed block fell back to the 25 km/h / 2300 mm
+    // placeholder while still counting as read, and the next save sent it to the bike.
+    for (const block of ['p1', 'speed']) {
+        if (legacyBaseline[block]) draft[block] = clone(legacyBaseline[block]);
+        else received[block] = false; // came from a file: there is nothing read to go back to
+    }
     updateLegacyParamsUI();
 }
 
@@ -1034,9 +1099,10 @@ function bindButtons() {
     el('ebicsRepairP2ChecksumButton')?.addEventListener('click', () => repairChecksum('P2'));
 }
 
-export function updateLegacyParamsUI(eventType = '') {
+export function updateLegacyParamsUI(eventType = '', options = {}) {
     ensureDraft();
-    if (eventType) captureEvent(eventType);
+    if (eventType) captureEvent(eventType, options);
+    if (legacySaveRunning) return; // the save renders once, when it is done
     const relevant = [
         'controller_params_0', 'controller_params_1', 'controller_params_2',
         'controller_speed_params', 'controller_startup_angle', 'controller_errors',

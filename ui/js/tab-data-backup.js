@@ -2,15 +2,21 @@
 import {
     state, socket,
     backupElements,
-    autoPopup,
+    autoPopup, addLog,
 } from './shared.js';
+import { buildBackup, parseBackup, backupContents } from './backup-file.js';
+import { modelForBackup, loadModelFromBackup } from './evistdrive/v3-model-panel.js';
 
 backupElements.createBackupButton.onclick = () => {
     if (Object.keys(state.allEventsStore).length === 0) {
         alert('No data to backup! Do sync data first by navigating through the tabs and using the sync buttons.');
         return;
     }
-    let data = JSON.stringify(state.allEventsStore);
+    const backup = buildBackup(state.allEventsStore, modelForBackup(), new Date().toISOString());
+    const { missing } = backupContents(backup);
+    if (missing.length && !confirm(`Not read from the bike, so not in this file: ${missing.join(', ')}.\n\n`
+        + 'Press "Read from bike" in an eVistDrive tab first to include them. Download anyway?')) return;
+    let data = JSON.stringify(backup);
     let blob = new Blob([data], { type: 'application/json' });
     let url = URL.createObjectURL(blob);
     let a = document.createElement('a');
@@ -28,14 +34,22 @@ backupElements.restoreBackupButton.onclick = () => {
     const file = fileInput.files[0];
     const reader = new FileReader();
     reader.onload = (e) => {
+        let backup;
         try {
-            clearAllInputs();
-            socket.send(`RESTORE_BACKUP:${e.target.result}`);
-            fileInput.value = "";
-            autoPopup("Data will be restored.");
+            backup = parseBackup(e.target.result);
         } catch (error) {
-            console.error('Error parsing backup file:', error);
+            alert(error.message);
+            return;
         }
+        clearAllInputs();
+        socket.send(`RESTORE_BACKUP:${JSON.stringify(backup.events)}`);
+        fileInput.value = "";
+        const v3 = loadModelFromBackup(backup.v3);
+        const { present, missing } = backupContents(backup);
+        addLog('INFO', `Backup loaded into this window only, nothing was sent to the bike. In the file: ${present.join(', ') || 'no settings'}.`
+            + (missing.length ? ` Not in the file: ${missing.join(', ')}.` : ''));
+        v3.skipped.forEach((why) => addLog('WARN', `Backup — ${why}.`));
+        autoPopup('Loaded into this window. The bike has not changed.');
     };
     reader.readAsText(file);
 };

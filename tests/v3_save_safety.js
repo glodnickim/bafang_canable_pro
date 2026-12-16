@@ -9,7 +9,7 @@ global.__safety = { state: { isCanConnected: true }, socket: { addEventListener(
 const stub = (text) => `data:text/javascript,${encodeURIComponent(text)}`;
 const shared = stub(`export const state=globalThis.__safety.state, socket=globalThis.__safety.socket; export const addLog=(...v)=>globalThis.__safety.logs.push(v); export const syncAllDeviceInfo=()=>{}, helpBadge=()=>null;`);
 const common = stub(`export const el=()=>null, socketReady=()=>globalThis.__safety.state.isCanConnected, markReadNeeded=()=>{}, writeBankAndWait=async()=>({ok:true}), writeTuningAndWait=async()=>({ok:true}), saveToFlashAndWait=async()=>({ok:true}), readBankAndWait=async()=>({ok:true});`);
-const legacy = stub(`export const syncAllCompatibilityData=async()=>{}, writeLegacyBlocks=async()=>({written:[]}), restoreLegacyDraft=()=>{}, LONG_WRITE_GAP_MS=0;`);
+const legacy = stub(`export const syncAllCompatibilityData=async()=>{}, writeLegacyBlocks=async()=>({ok:true,written:[],uncertain:[]}), pendingLegacyChanges=()=>[], restoreLegacyDraft=()=>{}, LONG_WRITE_GAP_MS=0;`);
 mod.registerHooks({
  resolve(specifier, context, next) {
   if (context.parentURL?.includes('/evistdrive/')) {
@@ -17,7 +17,7 @@ mod.registerHooks({
    if (specifier === './common.js') return {url:common,shortCircuit:true};
    if (specifier === './legacy-params.js') return {url:legacy,shortCircuit:true};
    if (specifier === './dynamics.js') return {url:stub('export const restoreTuningFromRead=()=>{};'),shortCircuit:true};
-   if (specifier === './limits.js') return {url:stub('export const writeSocFullThreshold=()=>null;'),shortCircuit:true};
+   if (specifier === './limits.js') return {url:stub('export const writeSocFullThreshold=()=>null, pendingSocFullVolts=()=>null;'),shortCircuit:true};
   }
   return next(specifier, context);
  },

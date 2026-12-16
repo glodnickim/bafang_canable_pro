@@ -1608,6 +1608,43 @@ export function restoreModelFromRead() {
     return model.baseline ? 'eVistDrive Profiles (jak odczytano)' : 'eVistDrive Profiles (preset fabryczny)';
 }
 
+/** The V3 objects as last read from this bike, for the backup file; null = nothing read. */
+export function modelForBackup() {
+    const levels = model.baseline ? P.cloneLevels(model.baseline) : null;
+    const rider = model.riderBaseline ? { ...model.riderBaseline } : null;
+    return levels || rider ? { levels, rider } : null;
+}
+
+/**
+ * Put the V3 objects from a backup file on screen as unsaved edits. Nothing is sent. Needs a read
+ * from this bike first: that says which fields its firmware has, and what counts as changed.
+ * Returns { loaded: [names], skipped: [reasons] }.
+ */
+export function loadModelFromBackup(v3) {
+    const loaded = []; const skipped = [];
+    if (v3?.levels) {
+        const errors = Array.isArray(v3.levels) && v3.levels.length === P.LEVEL_COUNT
+            ? v3.levels.flatMap((level, i) => P.validateLevel(level).map((e) => `P${i + 1}: ${e}`)) : ['zła liczba poziomów'];
+        if (!model.baseline) skipped.push('poziomy V3: najpierw odczytaj rower');
+        else if (errors.length) skipped.push(`poziomy V3: ${errors.join('; ')}`);
+        else { model.levels = P.cloneLevels(v3.levels); loaded.push('poziomy V3'); }
+    }
+    if (v3?.rider) {
+        const base = model.riderBaseline;
+        // Only fields this bike's firmware reported; strengthWide says what the firmware can do.
+        const rider = base && Object.fromEntries(Object.keys(base).map((key) => [key, key !== 'strengthWide' && v3.rider[key] !== undefined ? v3.rider[key] : base[key]]));
+        const errors = base ? P.validateRider(rider) : [];
+        if (!base) skipped.push('rowerzysta V3: najpierw odczytaj rower');
+        else if (!!base.legacy !== !!v3.rider.legacy) skipped.push('rowerzysta V3: kopia z innego typu firmware');
+        else if (errors.length) skipped.push(`rowerzysta V3: ${errors.join('; ')}`);
+        else { model.rider = rider; P.setLegacyRange(rider.legacyRange === true); loaded.push('rowerzysta V3'); }
+    }
+    model.saveResult = null;
+    if (loaded.length) markUnsavedInRam();
+    renderPanel();
+    return { loaded, skipped };
+}
+
 /** What the top bar's Save… may send for the model and the rider object. */
 export const v3ModelScope = () => ({
     writable: v3ModelCanWrite() && !!model.readOk?.levels, dirty: v3ModelIsDirty() || !model.baseline,
