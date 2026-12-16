@@ -981,7 +981,7 @@ async function clearControllerErrors() {
 
 function calibratePosition() {
     if (!socketReady()) return;
-    if (!confirm('WARNING: the motor will spin. Remove the chain and secure the bike. Continue?')) return;
+    if (!confirm('WARNING: the motor will spin. Secure the bike with the rear wheel off the ground. The chain may stay on. Continue?')) return;
     socket.send('WRITE_SHORT:2:98:0:0000000000');
     addLog('SAVE_REQ', 'Calibrate position sensor from eVistDrive System');
 }
