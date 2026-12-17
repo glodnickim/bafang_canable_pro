@@ -6,6 +6,14 @@
  - Canable with STM32F072 or STM32G431 processor and candlelight firmware ([Ebay](https://www.ebay.com/itm/156316405598),[Aliexpress](https://pl.aliexpress.com/item/1005006029234562.html))
  - 5 pin Cable with male and famale plugs ([Ebay](https://www.ebay.com/itm/197421023105),[Aliexpress](https://pl.aliexpress.com/item/1005005307670708.html))
 
+## v1.0.34
+
+- Limits: wykres limitu przy niskim SoC pokazuje to, co robi firmware: prąd baterii maleje od progu 1 do progu 2, a niżej jest stały aż do odcięcia napięcia. Wcześniej rysował nieaktualne 30% prądu fazowego.
+- Dwa nowe pola: „Limp battery current” (ile prądu baterii zostaje na progu 2, 5–100%) i „Undervoltage recovery margin” (o ile napięcie musi wzrosnąć ponad próg, 0,5–5 V). Na starszym firmware silnika są wyszarzone.
+- Zakładka Controller: usunięto pole „Undervoltage Recovery” w mV, które nadpisywało oba te ustawienia.
+- Progi napięcia do 69 V, bo wyżej sterownik nie mierzy. Z listy napięć usunięto 60 i 72 V: firmware nie liczy dla nich SoC.
+- Opisy limitów mówią, co się dzieje: błąd 07, wyłączenie roweru po około 5 s poniżej progu.
+
 ## v1.0.33
 
 - Zapis na stałe: limity, prędkość i koło wysyłane tylko po zmianie i potwierdzane odczytem. Gdy sterownik zostawi inną wartość, aplikacja pokazuje błąd z obiema wartościami.
