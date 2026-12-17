@@ -6,6 +6,15 @@
  - Canable with STM32F072 or STM32G431 processor and candlelight firmware ([Ebay](https://www.ebay.com/itm/156316405598),[Aliexpress](https://pl.aliexpress.com/item/1005006029234562.html))
  - 5 pin Cable with male and famale plugs ([Ebay](https://www.ebay.com/itm/197421023105),[Aliexpress](https://pl.aliexpress.com/item/1005005307670708.html))
 
+## v1.0.35
+
+- Logs (wersja w przeglądarce): przycisk „Delete all logs” kasuje wszystkie wcześniejsze sesje naraz. Trwająca sesja zostaje.
+- Stare zakładki Controller i Assist na eVistDrive: pola, których firmware nie używa, są wyszarzone z krótkim powodem. „Calibrate Torque Sensor” jest zablokowany, bo ta komenda przywraca w eVistDrive ustawienia fabryczne. Na fabrycznym Bafangu pola bez zmian, a kalibracja pyta o zgodę.
+- Profiles: Narastanie pokazuje czas, który silnik naprawdę osiąga, z granicą każdego trybu (ECO 3,1 s, TRAIL i AUTO 2,4 s, SPORT 1,8 s).
+- Wykresy wysiłku liczą limit asysty 800 % oraz minimum, które maleje przy lekkim nacisku.
+- Wyszarzone, bo bez wpływu na jazdę: „Ruch korby do startu”, „Wygładzanie momentu RUN”, „Wyłącz po … s bez nacisku”. Zapisane wartości się nie zmieniają.
+- Live pokazuje temperaturę silnika. Napięcie pełnej baterii najwyżej 69 V. Poprawione opisy.
+
 ## v1.0.34
 
 - Limits: wykres limitu przy niskim SoC pokazuje to, co robi firmware: prąd baterii maleje od progu 1 do progu 2, a niżej jest stały aż do odcięcia napięcia. Wcześniej rysował nieaktualne 30% prądu fazowego.
