@@ -1644,3 +1644,8 @@ input.evd-sl-number:focus { outline: 2px solid var(--evd-accent, #2563eb); outli
 .evd-save-bar.is-error .evd-save-bar-icon { background: #dc2626; }
 .evd-save-bar.is-busy { border-color: #93c5fd; background: #eff6ff; color: #1e3a8a; }
 .evd-save-bar.is-busy .evd-save-bar-icon { background: #2563eb; }
+
+/* Stock Bafang fields the eVistDrive firmware does not read (factory-tab-guard.js). */
+/* No box of its own, so the tabs look exactly as before on a stock controller. */
+.evd-dead-field { display: contents; }
+.evd-dead-field:disabled > * { filter: grayscale(.9); opacity: .5; }

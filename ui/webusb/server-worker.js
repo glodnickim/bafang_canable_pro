@@ -187,6 +187,14 @@ onmessage = (e) => {
             () => postLogList(),
             (err) => postMessage({ type: 'logError', message: err.message }));
         break;
+    case 'deleteOldSessions':
+        NodeShim.logs.removeOldSessions().then(
+            ({ failed }) => {
+                postLogList();
+                if (failed.length) postMessage({ type: 'logError', message: `Not deleted (still in use): ${failed.join(', ')}` });
+            },
+            (err) => postMessage({ type: 'logError', message: err.message }));
+        break;
     case 'flush':
         NodeShim.logs.flush().then(() => postMessage({ type: 'flushed' }));
         break;

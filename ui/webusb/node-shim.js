@@ -509,6 +509,18 @@ async function removeLogSession(session) {
     await logStore.root.removeEntry(session, { recursive: true });
 }
 
+// Every earlier session; the running one stays. One folder that cannot be removed (e.g.
+// another tab still records into it) does not stop the rest.
+async function removeOldLogSessions() {
+    const names = [];
+    if (logStore.root)
+        for await (const [name, handle] of logStore.root.entries())
+            if (handle.kind === 'directory' && name !== LOG_SESSION) names.push(name);
+    const failed = [];
+    for (const name of names) await removeLogSession(name).catch(() => failed.push(name));
+    return { removed: names.length - failed.length, failed };
+}
+
 const fsModule = {
     createWriteStream(path) {
         const file = openLog(path);
@@ -677,6 +689,7 @@ globalThis.NodeShim = {
         list: listLogs,
         read: readLog,
         removeSession: removeLogSession,
+        removeOldSessions: removeOldLogSessions,
         status: () => ({ session: LOG_SESSION, persistent: !!logStore.dir, error: logStore.error }),
     },
     Buffer,

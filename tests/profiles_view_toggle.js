@@ -124,9 +124,9 @@ mod.registerHooks({
             const level = { ...P.factoryLevels()[0], mode: mode.id, [key]: correction };
             const native = panel.nativeValue(level, key);
             const back = panel.nativeToCorrection(level, key, native);
-            // Asysta capped at 800 %: the roundtrip returns the lowest correction giving the same value.
-            const same = back.correction === correction || (key === 'assist' && native === P.ASSIST_MAX_PCT
-                && panel.nativeValue({ ...level, assist: back.correction }, key) === native && back.correction < correction);
+            // Asysta capped at 800 % and Attack at the mode's rise floor: the roundtrip returns the lowest correction giving the same value.
+            const same = back.correction === correction || (((key === 'assist' && native === P.ASSIST_MAX_PCT) || (key === 'attack' && native === P.attackFloorMs(mode.id) / 1000))
+                && panel.nativeValue({ ...level, [key]: back.correction }, key) === native && back.correction < correction);
             check(`native roundtrip ${mode.name} ${key} ${correction}`, same && !back.clipped);
         }
         const level = { ...P.factoryLevels()[0], mode: mode.id };
@@ -326,7 +326,7 @@ mod.registerHooks({
     check(`advanced holds every action (${required.length} checked)`, missing.length === 0, JSON.stringify(missing));
     const rider = byId('evdV3Rider');
     check('rider has four live SVG charts', rider.all((n) => n.tagName === 'SVG' && n.getAttribute('class') === 'evd-rider-chart').length === 4);
-    for (const [id, value, pathIndex] of [['evdV3RiderStrength', 15, 0], ['evdV3-iqMinLow', 20, 0], ['evdV3-iqMinHigh', 60, 0], ['evdV3HoldTime', 3, 1]]) {
+    for (const [id, value, pathIndex] of [['evdV3RiderStrength', 15, 0], ['evdV3-iqMinLow', 20, 0], ['evdV3-iqMinHigh', 60, 0]]) {
         const input = byId(id);
         const chart = input.parent.parent.all((n) => n.tagName === 'SVG')[0];
         const path = chart.all((n) => n.tagName === 'PATH')[pathIndex];
@@ -334,6 +334,7 @@ mod.registerHooks({
         input.value = String(value); input.dispatch('input');
         check(`${id}: chart updates`, path.getAttribute('d') !== before);
     }
+    check('hold time is shown but greyed out (no effect in the motor)', byId('evdV3HoldTime')?.disabled === true);
     const css = require('fs').readFileSync(path.join(__dirname, '..', 'ui', 'style.css'), 'utf8');
     check('rider layout can shrink at 375 px', /\.evd-v3-rider-grid\s*\{[^}]*minmax\(min\(100%,\s*280px\)/.test(css)
         && /\.evd-rider-chart\s*\{[^}]*max-width:\s*100%/.test(css));

@@ -24,7 +24,7 @@ const MODE_STYLE = [
     { color: '#ea580c', line: 'Żwawo: mocna asysta i szybsza reakcja.' },
     { color: '#dc2626', line: 'Bardzo dynamicznie: asysta mocno rośnie z naciskiem.' },
     { color: '#9333ea', line: 'Pełna moc już przy krótkim zakresie nacisku.' },
-    { color: '#2563eb', line: 'Charakter jak TRAIL (punkt TRAIL), moc do 750 W.' },
+    { color: '#2563eb', line: 'Charakter jak TRAIL (punkt TRAIL), domyślnie 75 % mocy baterii.' },
 ];
 const modeColor = (id) => MODE_STYLE[id]?.color ?? '#2563eb';
 
@@ -43,17 +43,17 @@ const LEGEND = [
     { name: 'Asysta (Assist)', short: 'Ile silnik dokłada do Twojego nacisku.', full: 'Przełożenie wspomagania w % (ta sama liczba co na HMI): mnoży to, co daje mapa. W prawo więcej asysty przy tym samym nacisku. Tryb pozwala na ×0,5…×2 swojej wartości domyślnej.' },
     { name: 'Moc maks. (Max Power)', short: 'Sufit mocy z baterii na tym poziomie.', full: 'Sufit mocy pobieranej z baterii na tym poziomie. Limit baterii i prądu fazy zostają nadrzędne. Skrajnie w prawo albo „limit sprzętu” (65000) = bez limitu trybu. Mniej W = spokojniej przy wysokiej kadencji i prędkości. Zmiana trybu ustawia jego domyślną moc.' },
     { name: 'Kop na starcie (Start)', short: 'Dodatkowa siła przy ruszaniu z miejsca. 0 = wyłączony.', full: 'Kop przy ruszaniu (stan Start: tylko z postoju, poniżej 6 km/h, gaśnie do 50 obr/min). Liczba = nacisk, przy którym kop jest pełny: w lewo (mniej kg) mocniejszy kop, w prawo słabszy. Skrajnie w prawo = Start wyłączony.' },
-    { name: 'Narastanie (Attack)', adv: true, short: 'Jak szybko silnik dochodzi do mocy.', full: 'Jak szybko silnik dochodzi do mocy po naciśnięciu pedału. Liczba = czas od zera do pełnej mocy: w lewo szybciej, w prawo łagodniej.' },
-    { name: 'Opadanie (Release)', adv: true, short: 'Jak szybko asysta gaśnie, gdy odpuszczasz.', full: 'Jak szybko wspomaganie opada, gdy odpuszczasz nacisk. Liczba = czas opadania: w lewo szybciej gaśnie, w prawo silnik dłużej trzyma moc.' },
+    { name: 'Narastanie (Attack)', adv: true, short: 'Jak szybko silnik dochodzi do mocy.', full: 'Jak szybko silnik dochodzi do mocy po naciśnięciu pedału. Liczba = czas od zera do 65 % prądu silnika (do 100 % ok. 1,5 × dłużej): w lewo szybciej, w prawo łagodniej. Każdy tryb ma własną granicę szybkości: ECO 3,1 s, TRAIL i AUTO 2,4 s, SPORT 1,8 s. Szybciej się nie da — wybierz mocniejszy tryb.' },
+    { name: 'Opadanie (Release)', adv: true, short: 'Jak szybko asysta gaśnie, gdy odpuszczasz.', full: 'Jak szybko wspomaganie opada, gdy odpuszczasz nacisk. Liczba = czas opadania z 65 % prądu silnika do zera: w lewo szybciej gaśnie, w prawo silnik dłużej trzyma moc.' },
     { name: 'Dopych (Carry)', adv: true },
     { name: 'Zakres (Range)', adv: true, short: 'Przy jakim nacisku asysta dochodzi do 100 %.', full: 'Jaki wysiłek daje pełne wyjście mapy wysiłku. Liczba = nacisk (przy 60 obr/min), przy którym asysta dochodzi do 100 %: w lewo pełna asysta przy lżejszym nacisku, w prawo trzeba mocniej nacisnąć. Działa tylko z włączoną mapą wysiłku.' },
     { name: 'Max Torque', adv: true, short: 'Sufit momentu silnika (% dozwolonego Iq, nie Nm).', full: 'Sufit momentu silnika: ułamek dozwolonego prądu Iq. Obcina mapę i kop Start; najbardziej czuć go pod górę i przy ruszaniu. Zmiana trybu ustawia jego domyślny Max Torque.' },
-    { name: 'Miniwykres', short: 'Asysta, Kop i pasek Mocy w jednym polu (ilustracja).', full: 'Jeden wykres w karcie, poglądowy (serie nie mają wspólnej osi). Asysta (kolor trybu): wyjście mapy wysiłku od nacisku przy 60 obr/min, po korekcie Asysty i Zakresu, obcięte przez Max Torque. Kop (żółta przerywana linia z polem): dodatkowy prąd przy przykładowym ruszaniu z miejsca w czasie 0–4 s — nacisk 12 kg, kadencja rośnie o 15 obr/min na sekundę; narasta w ok. 0,3 s, gaśnie z kadencją między 25 a 50 obr/min (w firmware także przy 12 km/h) i kończy się najpóźniej po 4 s; wysokość zależy od Max Torque i korekty Kopu. Moc (szary pasek „W” na dole): ustawiona Moc maks. na tle mocy baterii (skonfigurowany prąd × napięcie; przed odczytem 15 A × 48 V); pionowa kreska = domyślna moc trybu; „bez limitu” = pełny, jaśniejszy pasek. Liczone z wartości na ekranie, nie z pomiaru.' },
+    { name: 'Miniwykres', short: 'Asysta, Kop i pasek Mocy w jednym polu (ilustracja).', full: 'Jeden wykres w karcie, poglądowy (serie nie mają wspólnej osi). Asysta (kolor trybu): prąd od nacisku przy 60 obr/min, po korekcie Asysty i Zakresu, z minimum asysty, obcięty przez Max Torque. Kop (żółta przerywana linia z polem): dodatkowy prąd przy przykładowym ruszaniu z miejsca w czasie 0–4 s — nacisk 12 kg, kadencja rośnie o 15 obr/min na sekundę; narasta w ok. 0,3 s, gaśnie z kadencją między 25 a 50 obr/min (w firmware także przy 12 km/h) i kończy się najpóźniej po 4 s; wysokość zależy od Max Torque i korekty Kopu. Moc (szary pasek „W” na dole): ustawiona Moc maks. na tle mocy baterii (skonfigurowany prąd × napięcie; przed odczytem 15 A × 48 V); pionowa kreska = domyślna moc trybu; „bez limitu” = pełny, jaśniejszy pasek. Liczone z wartości na ekranie, nie z pomiaru.' },
     { name: 'Pierwszeństwo', short: 'Hamulec, błędy, stop i jazda wstecz zawsze wygrywają.', full: 'Hamulec, błędy, stop i jazda wstecz mają zawsze pierwszeństwo przed każdym ustawieniem trybu. Korekty są osobne dla każdego poziomu, także gdy kilka poziomów ma ten sam tryb.' },
 ];
 
 const PRESSURE_HELP = 'Start z miejsca: najmniejszy nacisk, przy którym wspomaganie rusza, gdy koło stoi (wymaga też obrotu korby). '
-    + 'Start w czasie jazdy: próg, gdy koło się toczy (powyżej 3 km/h); ten sam próg jest „trafieniem” dla minimum asysty — jadące wspomaganie gaśnie, gdy przez pełny obrót korby albo „Czas bez nacisku” nacisk ani razu go nie przekroczy. Nie może być większy niż start z miejsca. '
+    + 'Start w czasie jazdy: próg, gdy koło się toczy (powyżej 3 km/h); ten sam próg jest „trafieniem” dla minimum asysty — jadące wspomaganie gaśnie, gdy przez ok. pół obrotu korby (poniżej 40 obr/min: cały obrót) nacisk ani razu go nie przekroczy. Nie może być większy niż start z miejsca. '
     + 'Wartości są faktycznym progiem zadziałania V3 (dokładność czujnika ok. ±0,3 kg); dolna granica obu progów to ok. 1,5 kg (szum czujnika 10 mV) — niższa wartość działa jak 1,5 kg.';
 
 const VIEW_KEY = 'evdProfilesView';
@@ -119,7 +119,7 @@ const mapV2 = () => model.rider?.mapV2 === true;
 export function nativeValue(level, key, t0 = 30) {
     const eff = P.effectiveValues(level);
     if (key === 'assist') return eff.ratioPct;
-    if (key === 'attack') return eff.attackMs / 1000;
+    if (key === 'attack') return eff.attackRealMs / 1000;
     if (key === 'release') return eff.releaseMs / 1000;
     if (key === 'start') return P.startFullForceKg(level) ?? 0;
     if (key === 'carry') return P.carryLimits(level, !!model.caps?.carryV2).pct;
@@ -278,7 +278,7 @@ function bigSlider(o) {
             show();
         });
     }
-    if (o.disabled) [input, badge, reset].forEach((x) => { if (x) x.disabled = true; });
+    if (o.disabled) [input, badge, reset].forEach((x) => { if (x) { x.disabled = true; x.dataset.locked = '1'; } });
     show();
     return { row, show };
 }
@@ -367,7 +367,8 @@ function correctionSlider(index, spec) {
         const ends = [first, 100].sort((a, b) => nativeValue(at(a), spec.key, t0) - nativeValue(at(b), spec.key, t0));
         const preview = spec.key === 'range' && !model.riderBaseline ? ' · podgląd: siła domyślna' : '';
         const warning = spec.key === 'assist' && nativeValue(level, 'assist', t0) > 1000 ? ' · HMI: maks. 1000%' : '';
-        return `${label}${nativeText(level, spec.key, t0)}${spec.key === 'range' ? ' @60' : ''} · tryb: ${span(ends[0])}–${span(ends[1])}${preview}${warning}`;
+        const part = spec.key === 'attack' ? ` do 65 % prądu (do 100 % ok. ${fmtNum(nativeValue(level, 'attack', t0) / P.MAP_V1_CEILING, 1)} s)` : spec.key === 'release' ? ' z 65 % prądu' : '';
+        return `${label}${nativeText(level, spec.key, t0)}${part}${spec.key === 'range' ? ' @60' : ''} · tryb: ${span(ends[0])}–${span(ends[1])}${preview}${warning}`;
     }
     if (isAdvanced()) {
         caption = node('div', 'evd-v3-effective', details());
@@ -584,7 +585,7 @@ function drawMini(svg, index) {
     // Asysta
     const t0 = model.rider.riderStrengthX10kg / 10;
     const xMaxF = Math.max(10, P.effortOutput(0, 60, level, t0, mapV2()).tMax * 1.2);
-    const support = sample((f) => P.effortOutput(f, 60, level, t0, mapV2()).output, xMaxF, 48);
+    const support = sample((f) => P.rideOutput(f, 60, level, model.rider, mapV2()), xMaxF, 48);
     const supportD = plotPath(support, xMaxF);
     // Kop (time axis 0..4.4 s)
     const xMaxT = START_DEMO.endS + 0.4;
@@ -759,7 +760,7 @@ function riderChart(kind, r) {
             path.setAttribute('d', `M4,${y(r.iqMinLow)} L68,${y(r.iqMinLow)} L132,${y(r.iqMinHigh)} L196,${y(r.iqMinHigh)}`);
         } else {
             path.setAttribute('d', 'M4,40 Q12,8 20,40 Q28,8 36,40 Q44,8 52,40 L196,40');
-            const end = 52 + Math.min(4, Math.max(r.tHold100ms / 10, 1)) / 4 * 140;
+            const end = 52 + P.holdTimeoutS(60) / 4 * 140;
             motor.setAttribute('d', `M4,52 L${end.toFixed(1)},52`);
         }
     }
@@ -822,10 +823,10 @@ function riderSection() {
             min: 0, max: P.RIDER_LIMITS.iqMinMax, step: 1, get: () => hold[key], set: (v) => { hold[key] = Math.round(v); },
             badge: (v) => `${String(P.iqPercent(v)).replace('.', ',')} % (${v} Iq)`, kind: 'minimum', disabled: !read || !holdSupported }));
     }
-    grid.appendChild(slider({ id: 'evdV3HoldTime', label: 'Wyłącz po … s bez nacisku', technical: 'Czas bez nacisku · przykład: 60 obr/min',
-        help: 'Czas oczekiwania to dłuższy z ustawionego czasu i jednego obrotu, najwyżej 4 s. Pełny obrót bez nacisku może też zakończyć asystę.',
+    grid.appendChild(slider({ id: 'evdV3HoldTime', label: 'Wyłącz po … s bez nacisku', technical: 'Bez wpływu: decyduje obrót korby (60 obr/min: ok. 0,6 s)',
+        help: 'Silnik sam wyłącza asystę po ok. pół obrotu korby bez nacisku (od 40 obr/min) albo po całym obrocie przy wolniejszym kręceniu, najwyżej po 4 s. To ustawienie tego nie zmienia; zapisana wartość zostaje bez zmian.',
         min: P.RIDER_LIMITS.tHoldMin / 10, max: P.RIDER_LIMITS.tHoldMax / 10, step: 0.1, get: () => hold.tHold100ms / 10,
-        set: (v) => { hold.tHold100ms = Math.round(v * 10); }, badge: (v) => `${fmtNum(v, 1)} s`, kind: 'timeout', disabled: !read || !holdSupported }));
+        set: (v) => { hold.tHold100ms = Math.round(v * 10); }, badge: (v) => `${fmtNum(v, 1)} s`, kind: 'timeout', disabled: true }));
     const errors = node('div', 'form-hint'); errors.id = 'evdV3RiderErrors';
     const actions = node('div', 'evd-v3-actions');
     actions.append(button('Fabryczne na ekranie', 'btn btn-secondary btn-sm', () => { model.rider = model.rider.legacy ? P.factoryLegacyRider() : { ...P.factoryRider(), ...(model.caps?.softMin ? { hardMin: false } : {}), ...(model.caps?.fullEffortRange ? { legacyRange: false } : {}) }; riderEdited(); renderPanel(); }, { disabled: !read || !supported }),
@@ -955,7 +956,7 @@ function lockPreview(box, note) {
     box.classList.add('is-preview');
     const walk = (e) => {
         const tag = (e.tagName || '').toUpperCase();
-        if ((tag === 'INPUT' || tag === 'BUTTON') && e.id !== 'evdV3PressureToAdvanced') e.disabled = true;
+        if ((tag === 'INPUT' || tag === 'BUTTON') && e.id !== 'evdV3PressureToAdvanced') { e.disabled = true; if (e.dataset) e.dataset.locked = '1'; }
         Array.from(e.children || e.childNodes || []).forEach(walk);
     };
     walk(box);
@@ -1035,13 +1036,13 @@ function chartsSection() {
     };
     grid.append(
         chart('evdV3ChartEffort', 'Mapa wysiłku: asysta od nacisku',
-            'Oś X: nacisk w kg (szczyt suwu) przy wybranej kadencji. Oś Y: wyjście mapy w % pełnej skali po korekcie Asysty, obcięte przez Max Torque. Kolano: 60 % wysiłku daje 80 % wyjścia trybu.'),
+            'Oś X: nacisk w kg (szczyt suwu) przy wybranej kadencji. Oś Y: prąd silnika po korekcie Asysty i z minimum asysty, obcięty przez Max Torque. Kolano: w nowej mapie 50 % wysiłku daje 30 % wyjścia trybu, w starej 60 % daje 80 %.'),
         chart('evdV3ChartStart', 'Kop na starcie: cel momentu od nacisku',
             'Iq_start = Max Torque · min(1, F / F_full). Korekta Start skaluje F_full (więcej = pełny kop przy lżejszym nacisku), 0 = wyłączony.'),
         chart('evdV3ChartFade', 'Kop na starcie: wygaszanie z kadencją',
             'Kop pełny do 25 obr/min, zero przy 50 obr/min (gaśnie też przy 12 km/h i po 4 s). Linia: cel przy wybranym nacisku.'),
         chart('evdV3ChartC1', 'Minimum asysty: Iq od kadencji',
-            'Oś X: kadencja. Oś Y: najmniejszy prąd silnika w czasie jazdy z naciskiem (przed limitami mocy, baterii, prędkości i Max Torque). Szare pole: pasmo terkotu wolnobiegu z logów. Linia przerywana: czas bez nacisku do zgaśnięcia (prawa skala w s × 10).'),
+            'Oś X: kadencja. Oś Y: najmniejszy prąd silnika w czasie jazdy z naciskiem (przed limitami mocy, baterii, prędkości i Max Torque). Szare pole: pasmo terkotu wolnobiegu z logów. Jasna linia: minimum przy bardzo lekkim nacisku (2 kg). Linia przerywana: czas bez nacisku do zgaśnięcia (s × 10); od 40 obr/min ok. pół obrotu korby, wolniej cały obrót.'),
     );
     box.append(controls, grid);
     return box;
@@ -1063,7 +1064,7 @@ export function refreshCharts() {
         label: `P${i + 1} ${P.MODES[level.mode].short}`,
         color: LEVEL_COLORS[i],
         width: i === model.chartLevel ? 3 : 1.5,
-        points: sample((f) => 100 * P.effortOutput(f, cadence, level, t0, v2).output, xMax),
+        points: sample((f) => 100 * P.rideOutput(f, cadence, level, r, v2), xMax),
     }));
     const sel = model.levels[model.chartLevel];
     const selOut = P.effortOutput(tMax, cadence, sel, t0, v2);
@@ -1118,7 +1119,8 @@ export function refreshCharts() {
     const holdSeries = r.holdModel && r.iqMinHigh
         ? [{ label: 'minimum Iq', color: '#0ea5e9', width: 3, points: sample((c) => P.holdMinimumIq(c, r), 120, 240) }]
         : [{ label: 'minimum asysty wyłączone / 0', color: '#64748b', width: 2, points: [[0, 0], [120, 0]] }];
-    if (r.holdModel) holdSeries.push({ label: 'czas bez nacisku [s × 10]', color: '#f59e0b', dash: true, width: 2, points: sample((c) => 10 * P.holdTimeoutS(c, r), 120, 240) });
+    if (r.holdModel && r.iqMinHigh) holdSeries.push({ label: 'przy lekkim nacisku (2 kg)', color: '#7dd3fc', width: 2, points: sample((c) => P.pressureMinimumIq(c, r, 2), 120, 240) });
+    if (r.holdModel) holdSeries.push({ label: 'czas bez nacisku [s × 10]', color: '#f59e0b', dash: true, width: 2, points: sample((c) => 10 * P.holdTimeoutS(c), 120, 240) });
     drawLineChart(el('evdV3ChartC1'), {
         xLabel: 'kadencja [obr/min]', yLabel: 'minimum [Iq]', xMax: 120, yMax: Math.max(80, Math.ceil((r.iqMinHigh + 20) / 20) * 20),
         bands: [{ y0: 15, y1: 60, color: 'rgba(148,163,184,0.18)', label: 'pasmo terkotu 15–60' }],
@@ -1433,6 +1435,7 @@ export async function discoverModel() {
     if (!socketReady()) return null;
     model.caps = await clientFor().discover();
     P.setAssistCap(!!model.caps?.assistCap800);
+    P.setSoftMinimum(!!model.caps?.softMin);
     P.setFullEffortRange(!!model.caps?.fullEffortRange);
     model.discovered = true;
     return model.caps;

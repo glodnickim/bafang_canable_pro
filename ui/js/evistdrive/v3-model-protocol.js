@@ -73,6 +73,8 @@ let legacyRange = false;
 export function setFullEffortRange(on) { fullEffortRange = !!on; }
 export function setLegacyRange(on) { legacyRange = !!on; }
 export const assistCapActive = () => assistCap;
+let softMinimum = true; // bit 18; factory preview = newest firmware
+export function setSoftMinimum(on) { softMinimum = !!on; }
 /** Transport declaration: one length byte > 8; the firmware staging buffer holds 90 B. */
 export const MAX_OBJECT_LEN = 90;
 
@@ -205,6 +207,22 @@ export function multiplier(correction) {
     return multiplierQ16(correction) / 65536;
 }
 
+/** Asysta multiplier the firmware applies: mode ratio x multiplier stops at ASSIST_MAX_PCT. */
+export function assistMultiplier(level) {
+    const raw = multiplier(level.assist);
+    return assistCap ? Math.min(raw, ASSIST_MAX_PCT / MODES[level.mode].ratio) : raw;
+}
+
+/**
+ * Shortest rise 0 -> 65 % of the phase current. The firmware also limits pedalling with the mode's
+ * factory rise (v3_factory_rise: 40960 / (250 - (accel - 1) x 32), halved), so a faster Attack
+ * changes nothing: ECO 3,1 s, TRAIL / AUTO 2,4 s, SPORT 1,8 s; SPORT+ / BOOST are not limited.
+ */
+const FACTORY_ACCEL = Object.freeze([4, 5, 6, 8, 8, 5]);
+export function attackFloorMs(modeId) {
+    return Math.round(819200 / Math.floor(40960 / (250 - (FACTORY_ACCEL[modeId] - 1) * 32)));
+}
+
 /**
  * What a level resolves to before the hard limits and safety cut-offs (same formulas as the
  * firmware v3_model_effective(); the model is a request, other limiters may slow it down).
@@ -222,6 +240,8 @@ export function effectiveValues(level) {
         // S+: the ratio is the ceiling; the progression slope scales the same way.
         slope: mode.progressive ? (524 * m('assist') + 100) / 200 / q : null,
         attackMs: Math.floor((mode.attackMs * q + m('attack') / 2) / m('attack')),
+        // What the motor really reaches: the mode's own rise rate caps Attack (see attackFloorMs).
+        attackRealMs: Math.max(attackFloorMs(mode.id), Math.floor((mode.attackMs * q + m('attack') / 2) / m('attack'))),
         releaseMs: Math.floor((mode.releaseMs * q + m('release') / 2) / m('release')),
         start: level.start === 0 ? 0 : Math.floor((mode.start * m('start') + 32768) / q),
         carry: level.carry === 0 ? 0 : Math.floor((mode.carry * m('carry') + 32768) / q),
@@ -321,7 +341,7 @@ export function effortOutput(forceKg, cadenceRpm, level, t0Kg, mapV2 = false) {
     const x = tMaxCtrl > 0 ? (kgToCtrlKg(forceKg) / tMaxCtrl) / eFull : 0;
     const u = effortCurve(x, mapV2);
     const base = (mapV2 ? 1 : MAP_V1_CEILING) * mode.s * u;
-    const assisted = base * multiplier(level.assist);
+    const assisted = base * assistMultiplier(level);
     const cap = level.maxTorquePct / 100;
     return {
         tMax: ctrlKgToKg(tMaxCtrl), fullKg: ctrlKgToKg(tMaxCtrl * eFull),
@@ -366,15 +386,51 @@ export function holdMinimumIq(cadenceRpm, rider) {
     return rider.iqMinLow + Math.floor((rider.iqMinHigh - rider.iqMinLow) * (c - HOLD_RPM_LOW) / (HOLD_RPM_HIGH - HOLD_RPM_LOW));
 }
 
-/** Motor Iq while engaged: max(map request, Iq_min(cadence)); limits still cut it afterwards. */
-export function holdOutput(requestIq, cadenceRpm, rider) {
-    return Math.max(requestIq, holdMinimumIq(cadenceRpm, rider));
+/**
+ * The minimum at a pressure (firmware assist_v3_min_by_pressure): above 30 rpm a press lighter than
+ * 600 CLU (8,1 kg) lowers it, down to two thirds at no pressure; 30..60 rpm blends in.
+ */
+export const HOLD_MIN_FULL_CLU = 600;
+export function pressureMinimumIq(cadenceRpm, rider, forceKg = Infinity) {
+    const min = holdMinimumIq(cadenceRpm, rider);
+    const clu = Number.isFinite(forceKg) ? kgToCtrlKg(forceKg) * 100 : HOLD_MIN_FULL_CLU;
+    if (!softMinimum || cadenceRpm <= HOLD_RPM_LOW || clu >= HOLD_MIN_FULL_CLU) return min;
+    const blend = Math.min(30, cadenceRpm - HOLD_RPM_LOW) / 30;
+    return min - (min / 3) * ((HOLD_MIN_FULL_CLU - clu) / HOLD_MIN_FULL_CLU) * blend;
 }
 
-/** Seconds without a pressure hit until the hold ends: max(t_hold, one revolution), capped at 4 s. */
-export function holdTimeoutS(cadenceRpm, rider) {
-    const rev = cadenceRpm > 0 ? 60 / cadenceRpm : HOLD_T_CAP_S;
-    return Math.min(HOLD_T_CAP_S, Math.max(rider.tHold100ms / 10, rev));
+/**
+ * Motor Iq while engaged, before the limits. Soft minimum (firmware assist_v3_soft_min): below twice
+ * the minimum the request still counts by half, so a light press is felt; "Dawne minimum" = plain max.
+ */
+export function holdOutput(requestIq, cadenceRpm, rider, forceKg = Infinity) {
+    const min = pressureMinimumIq(cadenceRpm, rider, forceKg);
+    if (!softMinimum || rider.hardMin) return Math.max(requestIq, min);
+    return min > 0 && requestIq < 2 * min ? min + requestIq / 2 : requestIq;
+}
+
+/** Lightest press that can count as pedalling (sensor noise floor 10 mV). */
+export const PRESSURE_FLOOR_KG = 1.5;
+
+/** effortOutput().output with the riding minimum added: what the motor gets at this pressure. */
+export function rideOutput(forceKg, cadenceRpm, level, rider, mapV2 = false) {
+    const map = effortOutput(forceKg, cadenceRpm, level, rider.riderStrengthX10kg / 10, mapV2);
+    if (forceKg < PRESSURE_FLOOR_KG || cadenceRpm <= 0) return map.output;
+    const iq = holdOutput(map.assisted * PHASE_CURRENT_MAX_IQ, cadenceRpm, rider, forceKg);
+    return Math.min(iq / PHASE_CURRENT_MAX_IQ, map.cap);
+}
+
+/**
+ * Seconds without a pressure hit until the motor goes quiet. From 40 rpm the firmware pauses after
+ * 53 of the 96 steps of a crank turn; slower, after one whole turn, at most 4 s. The stored
+ * "czas bez nacisku" does not decide: the firmware takes the longer of it and one turn, and the turn
+ * itself ends the hold first.
+ */
+export const HOLD_PAUSE_MIN_RPM = 40;
+export function holdTimeoutS(cadenceRpm) {
+    if (!(cadenceRpm > 0)) return HOLD_T_CAP_S;
+    const rev = 60 / cadenceRpm;
+    return cadenceRpm >= HOLD_PAUSE_MIN_RPM ? (rev * 53) / 96 : Math.min(HOLD_T_CAP_S, rev);
 }
 
 /** Iq as a percentage of PH_CURRENT_MAX (700), one decimal. */

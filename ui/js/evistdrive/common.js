@@ -169,6 +169,7 @@ export function fieldInput(container, target, descriptor, onChanged) {
 
     const input = document.createElement('input');
     input.disabled = !!descriptor.disabled;
+    if (descriptor.disabled) input.dataset.locked = '1';
     if (descriptor.type === 'checkbox') {
         input.type = 'checkbox';
         input.checked = !!target[descriptor.key];

@@ -309,11 +309,26 @@ const throwsMsg = (name, fn, part) => {
     const r = P.factoryRider();
     eq('Iq_min at 0 / 30 / 45 / 60 / 90 rpm', [0, 30, 45, 60, 90].map((c) => P.holdMinimumIq(c, r)), [28, 28, 35, 42, 42]);
     eq('Iq_min at 44 rpm truncates like the firmware', P.holdMinimumIq(44, r), 34);
-    eq('hold output = max(request, minimum)', [P.holdOutput(10, 60, r), P.holdOutput(80, 60, r)], [42, 80]);
+    // Soft minimum (firmware assist_v3_softmin.h): min + request / 2 below 2 x min.
+    eq('hold output: soft minimum', [P.holdOutput(10, 60, r), P.holdOutput(80, 60, r), P.holdOutput(90, 60, r)], [47, 82, 90]);
+    eq('hold output: "Dawne minimum" = max(request, minimum)', [P.holdOutput(10, 60, { ...r, hardMin: true }), P.holdOutput(80, 60, { ...r, hardMin: true })], [42, 80]);
+    near('light press lowers the minimum to 2/3 at 60 rpm', P.pressureMinimumIq(60, r, 0), 28, 1e-9);
+    near('half of 600 CLU at 60 rpm', P.pressureMinimumIq(60, r, P.ctrlKgToKg(3)), 35, 1e-9);
+    near('blend: 45 rpm takes half of the cut', P.pressureMinimumIq(45, r, 0), 35 - 35 / 6, 1e-9);
+    eq('no cut at 30 rpm or from 600 CLU', [P.pressureMinimumIq(30, r, 0), P.pressureMinimumIq(60, r, 10)], [28, 42]);
+    P.setSoftMinimum(false);
+    eq('firmware without bit 18: plain maximum, no pressure cut', [P.holdOutput(10, 60, r, 2), P.pressureMinimumIq(60, r, 0)], [42, 42]);
+    P.setSoftMinimum(true);
+    near('ride output at 10 kg ECO: map + minimum', P.rideOutput(10, 60, lv[0], r, true), P.holdOutput(P.effortOutput(10, 60, lv[0], r.riderStrengthX10kg / 10, true).output * 700, 60, r, 10) / 700, 1e-9);
+    check('ride output never above Max Torque', P.rideOutput(40, 60, { ...lv[4], assist: 100, maxTorquePct: 40 }, r, true) === 0.4);
+    near('Asysta multiplier stops at 800 % (S+ / BOOST)', P.assistMultiplier({ ...lv[4], assist: 100 }), 800 / 525, 1e-9);
+    near('effort output uses the capped multiplier', P.effortOutput(12, 60, { ...lv[4], assist: 100 }, 30, true).assisted, P.effortOutput(12, 60, lv[4], 30, true).base * 800 / 525, 1e-9);
+    P.setAssistCap(false);
+    eq('old firmware: multiplier x2', P.assistMultiplier({ ...lv[4], assist: 100 }), 2);
+    P.setAssistCap(true);
     eq('hold model off: no minimum', P.holdMinimumIq(60, { ...r, holdModel: false }), 0);
     eq('Iq_min 0 / 0: no minimum', P.holdMinimumIq(60, { ...r, iqMinLow: 0, iqMinHigh: 0 }), 0);
-    eq('timeout: 2 s at 60 rpm, 2 s at 30, 4 s at 15 and 10 rpm (cap)', [60, 30, 15, 10].map((c) => P.holdTimeoutS(c, r)), [2, 2, 4, 4]);
-    eq('timeout t_hold 0.5 s at 85 rpm = one revolution', Math.round(P.holdTimeoutS(85, { ...r, tHold100ms: 5 }) * 1000), 706);
+    eq('timeout: 53/96 turn from 40 rpm, else one turn, cap 4 s (ms)', [80, 60, 40, 39, 30, 15, 10, 0].map((c) => Math.round(P.holdTimeoutS(c) * 1000)), [414, 552, 828, 1538, 2000, 4000, 4000, 4000]);
     eq('percent of 700: 28 -> 4 %, 42 -> 6 %, 21 -> 3 %', [P.iqPercent(28), P.iqPercent(42), P.iqPercent(21)], [4, 6, 3]);
 
     if (failures) { console.error(`\n${failures} FAILED`); process.exit(1); }

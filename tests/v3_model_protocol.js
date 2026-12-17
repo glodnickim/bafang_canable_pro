@@ -53,6 +53,8 @@ const throwsMsg = (name, fn, part) => {
     const eco100 = P.effectiveValues({ ...factory[0], assist: 100, attack: 100 });
     eq('ECO assist 100 -> 190 %', eco100.ratioPct, 190);
     eq('ECO attack 100 -> 1750 ms (faster)', eco100.attackMs, 1750);
+    eq('real rise floor per mode (firmware SIL 3091 / 2445 / 1799 / - / - / 2445)', [0, 1, 2, 3, 4, 5].map(P.attackFloorMs), [3091, 2445, 1800, 520, 520, 2445]);
+    eq('real rise: ECO 100 stops at the floor, 50 unchanged', [eco100.attackRealMs, eco50.attackRealMs], [3091, 3500]);
     const eco0 = P.effectiveValues({ ...factory[0], assist: 0, attack: 0 });
     eq('ECO assist 0 -> 47.5 %', eco0.ratioPct, 47.5);
     eq('ECO attack 0 -> 7000 ms (slower)', eco0.attackMs, 7000);

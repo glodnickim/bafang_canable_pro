@@ -317,6 +317,13 @@ controllerElements.calibratePositionButton.onclick = () => {
 };
 
 controllerElements.calibrateTorqueButton.onclick = () => {
+    if (state.controllerFlavor === 'ebics') return; // there 0x6101 restores factory settings
+    if (!confirm(
+        "Torque sensor calibration (stock Bafang controller only). Keep all weight off the pedals.\n\n" +
+        "On eVistDrive firmware this same command RESTORES FACTORY SETTINGS. " +
+        "The controller was not recognised as eVistDrive; continue only if it runs stock Bafang firmware.\n\n" +
+        "Start?"
+    )) return;
     socket.send("WRITE_SHORT:2:97:1");
     addLog('SAVE_REQ', 'Calibrate Torque Sensor');
 };

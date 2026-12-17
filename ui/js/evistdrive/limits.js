@@ -34,7 +34,8 @@ export function updateSocFullUI(s, { fromFile = false } = {}) {
 /** The threshold typed in the box when it differs from what the bike reported, else null. */
 export function pendingSocFullVolts() {
     const volts = parseFloat(el('ebicsSocFullInput')?.value);
-    if (!(volts >= 20 && volts <= 90)) return null;
+    // The controller measures pack voltage up to 69.6 V; a higher anchor could never be reached.
+    if (!(volts >= 20 && volts <= 69)) return null;
     // The box shows one decimal, so that is the resolution at which it can have been changed.
     return lastReadVolts !== null && volts.toFixed(1) === lastReadVolts.toFixed(1) ? null : volts;
 }

@@ -25,6 +25,7 @@ import { initFw126Panel } from './fw126-test.js';
 // fed by the server-side service (qs1.js), so it works without Start Sniffing.
 import { initQs1Panel } from './qs1-panel.js';
 import { initStopTracePanel } from './stop-trace-panel.js';
+import { initFactoryTabGuard } from './factory-tab-guard.js';
 
 // Re-exported for websocket.js, which pushes freshly parsed frames straight at the
 // card that displays them.
@@ -63,6 +64,7 @@ function bindControls() {
     bindGlobalActions(); // CB-017/CB-026: the one Read / Save… / Undo in the top bar
     initFw126Panel();       // FW-126 TEST panel in the Sniffer tab (read-only)
     initStopTracePanel();
+    initFactoryTabGuard();
     initQs1Panel();         // QS-1 MEASURE panel in the Sniffer tab (server-driven)
 
     // FW-030/043: the "Ride engine (developer)" card is gone (single ride-core engine).

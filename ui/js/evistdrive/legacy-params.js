@@ -618,7 +618,7 @@ function renderLimitsFields() {
             help: 'Number of speed-sensor pulses per wheel revolution. Must match your actual sensor/magnet setup — wrong here means every speed and distance reading (and the speed limit) is scaled incorrectly.' },
     ].forEach((field) => createField(speed, draft.p1, field));
     createField(speed, draft.speed, { key: 'speed_limit', label: 'Speed limit', unit: 'km/h', ...LEGACY_RANGES.speed_limit, step: 0.1,
-        help: 'Above this speed, assist fades out (see Legal speed-limit flag above to turn this on/off, and the handlebar gesture to lift it temporarily).' });
+        help: 'Assist fades from 2 km/h below this speed and ends 1.2 km/h above it (see Legal speed-limit flag above to turn this on/off, and the handlebar gesture to lift it temporarily).' });
     createWheelField(speed, draft.speed);
     createField(speed, draft.speed, { key: 'circumference', label: 'Wheel circumference', unit: 'mm', ...LEGACY_RANGES.circumference, step: 1,
         help: 'Wheel circumference in millimetres, used together with the speed sensor to compute speed and distance. Overrides the rough estimate from Wheel diameter above if you\'ve measured your actual tyre. Typical values: 20″=1590, 24″=1905, 26″=2050, 27.5″(650B)=2145, 28″/700C=2224, 29″=2326 — exact figure depends on tyre width, so measure yours (roll the wheel one full turn, marked point to marked point) if you want it precise.' });
@@ -639,7 +639,7 @@ function renderLegalLimitState(container, draft) {
         note.textContent = 'Speed limit: not read from the controller yet — press "Read" to see whether this bike limits assist.';
     } else if (draft.p1.coaster_brake) {
         const limit = isNumber(draft.speed?.speed_limit) ? `${draft.speed.speed_limit} km/h` : 'the speed set below';
-        note.textContent = `Speed limit ACTIVE — assist fades out from ${limit}. It can still be lifted on the bike with the Eco→0→Eco handlebar gesture until the next power-off, which Canable cannot see.`;
+        note.textContent = `Speed limit ACTIVE — assist fades around ${limit} (from 2 km/h below, gone 1.2 km/h above). It can still be lifted on the bike with the Eco→0→Eco handlebar gesture until the next power-off, which Canable cannot see.`;
     } else {
         note.classList.add('ebics-stale-warning');
         note.textContent = '⚠ Speed limit OFF — this bike does not limit assist at any speed. Set the flag above to Enabled and write it if you want the limit.';
@@ -786,7 +786,7 @@ function renderSystemFields() {
     ].forEach((field) => createField(motor, draft.p1, field));
     [
         { key: 'current_loading_time', label: 'PAS timeout', unit: 's', ...LEGACY_RANGES.current_loading_time, step: 0.1,
-            help: 'LIVE setting that affects riding. It is how long the pedal sensor may go without a torque/rotation signal before cadence is forced to zero and the reverse-pedalling latch clears. Very short values can falsely read as "stopped pedalling" during the normal dead-spots between pedal strokes.' },
+            help: 'How long the cranks must stand still, with no pedal pressure for 1 s, before the reverse-pedalling block clears. It does not set when cadence drops to zero: the controller adapts that to your pedalling speed.' },
     ].forEach((field) => createField(ride, draft.p1, field));
 }
 

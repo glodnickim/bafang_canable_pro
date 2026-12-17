@@ -29,6 +29,7 @@ export function updateLiveSummary(eventType = '') {
     setText('ebicsLivePower', displayNumber(power));
     setText('ebicsLiveCurrent', displayNumber(realtime?.current, 1));
     setText('ebicsLiveControllerTemp', displayNumber(realtime?.temperature));
+    setText('ebicsLiveMotorTemp', displayNumber(realtime?.motor_temperature));
     setText('ebicsLiveControllerState', state.controllerState?.state_number ?? 'N/A');
     setText('ebicsLiveRemainingCapacity', displayNumber(state.controllerRealtime0?.remaining_capacity));
     setText('ebicsLiveRemainingDistance', displayNumber(state.controllerRealtime0?.remaining_distance, 1));

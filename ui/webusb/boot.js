@@ -398,6 +398,24 @@ function showLogs(sessions, status) {
         note.textContent = 'Ride log finished. Save all puts the whole session in one zip file.';
         ui.logs.appendChild(note);
     }
+    const old = sessions.filter((s) => !s.current && s.files.length);
+    if (old.length) {
+        const size = old.reduce((n, s) => n + s.files.reduce((m, f) => m + f.bytes, 0), 0);
+        const row = document.createElement('div');
+        row.className = 'row';
+        const label = document.createElement('span');
+        label.textContent = `Earlier sessions: ${old.length} · ${formatBytes(size)}`;
+        const del = document.createElement('button');
+        del.id = 'webusb-delete-all';
+        del.textContent = 'Delete all logs';
+        del.onclick = () => {
+            if (!confirm(`Delete all logs of ${old.length} earlier session(s), ${formatBytes(size)}? This cannot be undone.\n\nOnly the session running now stays.`)) return;
+            del.disabled = true;
+            worker.postMessage({ type: 'deleteOldSessions' });
+        };
+        row.append(label, del);
+        ui.logs.appendChild(row);
+    }
     for (const s of sessions) {
         if (!s.files.length) continue;
         const box = document.createElement('div');

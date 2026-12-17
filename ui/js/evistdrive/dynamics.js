@@ -7,15 +7,16 @@ import { state } from '../shared.js';
 import { markUnsavedInRam } from './global-actions.js';
 import { el, fieldInput } from './common.js';
 
-// V3 cleanup: only the two pedal-input gates stay editable. Removed from the UI (not hidden):
+// V3 cleanup: only the two pedal-input gates stay visible, greyed out: the V3 engine does not read
+// them. Removed from the UI (not hidden):
 // startup boost fade, ride latch (run deadband / hold / current floor), assist torque full scale
 // and crank length (eMTB / Torque / rider-power maths of the removed AP2 modes). Their bytes
 // still travel in the 0x6023 blob unchanged (TUNING_DEFAULTS below) so a write never zeroes them.
 const TUNING_FIELDS = [
-    { key: 'assist_start_steps', label: 'Ruch korby do startu', unit: 'kroki', min: 1, max: 20, step: 1,
-        help: 'Ile kroków do przodu musi zobaczyć czujnik kadencji, zanim wspomaganie może ruszyć. 4 ≈ 15° obrotu korby. Mniej = wspomaganie łapie szybciej przy ruszaniu; więcej = trudniej je wywołać kołysaniem korbami na zjeździe.' },
-    { key: 'assist_torque_run_window_deg', label: 'Wygładzanie momentu RUN', unit: '°', min: 0, max: 360, step: 15,
-        help: 'Uśrednia sygnał nacisku używany w trakcie jazdy (nie do startu ani zatrzymania) po tylu stopniach obrotu korby. 180° = jedna noga, usuwa pulsowanie na nogę; 360° = pełny obrót. 0 = sygnał surowy.' },
+    { key: 'assist_start_steps', label: 'Ruch korby do startu', unit: 'kroki', min: 1, max: 20, step: 1, disabled: true,
+        help: 'Bez działania w silniku V3; wartość zostaje zapisana bez zmian. W starszym silniku: ile kroków do przodu musi zobaczyć czujnik kadencji, zanim wspomaganie może ruszyć. 4 ≈ 15° obrotu korby. Mniej = wspomaganie łapie szybciej przy ruszaniu; więcej = trudniej je wywołać kołysaniem korbami na zjeździe.' },
+    { key: 'assist_torque_run_window_deg', label: 'Wygładzanie momentu RUN', unit: '°', min: 0, max: 360, step: 15, disabled: true,
+        help: 'Bez działania w silniku V3; wartość zostaje zapisana bez zmian. W starszym silniku: uśrednia sygnał nacisku używany w trakcie jazdy (nie do startu ani zatrzymania) po tylu stopniach obrotu korby. 180° = jedna noga, usuwa pulsowanie na nogę; 360° = pełny obrót. 0 = sygnał surowy.' },
 ];
 
 // CB-020: the global block's fields, for the preset importer to clamp with. Same list the

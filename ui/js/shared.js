@@ -796,6 +796,8 @@ export function enableAppControls(enable) {
             // FW-126: the report is built from frames already captured, so copying it must keep
             // working after the bike is unplugged - that is precisely when it gets pasted.
             if (ctrl.id === 'fw126CopyReportButton' || ctrl.id === 'fw126ClearButton') return;
+            // A field the firmware does not support stays greyed out, connected or not.
+            if (ctrl.dataset.locked) { ctrl.disabled = true; return; }
             if (ctrl.id !== 'connectCanButton' && !(ctrl.closest('#tab-debug') && (ctrl.id === 'sendCustomFrame' || ctrl.id === 'canIdInput' || ctrl.id === 'canDataInput'))) {
                 ctrl.disabled = !enable;
             }
@@ -958,6 +960,13 @@ export function updateWriteControlsGating() {
         ctrl.disabled = !enabled;
 
         let why = reason;
+        // 0x6101 is "calibrate torque" on a stock controller but "restore factory settings" on eVistDrive.
+        if (ctrl.id === 'ctrlCalibrateTorqueButton' && state.controllerFlavor === 'ebics') {
+            ctrl.disabled = true;
+            ctrl.title = 'On eVistDrive this command restores factory settings. Use the eVistDrive Torque tab.';
+            applyGateBadge(ctrl, ctrl.title);
+            return;
+        }
         if (linkOk && needsFile && !fileChosen) why = 'Choose a firmware file first.';
         ctrl.title = enabled ? '' : why;
         applyGateBadge(ctrl, enabled ? '' : why);
