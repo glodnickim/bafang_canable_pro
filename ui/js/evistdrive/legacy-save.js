@@ -9,8 +9,12 @@
  *  In the units the fields show. */
 export const LEGACY_RANGES = Object.freeze({
     current_limit: { min: 1, max: 40 },
-    overvoltage: { min: 20, max: 90 },
-    undervoltage_under_load: { min: 1, max: 90 },
+    // The firmware stores up to 90 V, but its measurement ends at 69.6 V (4095 x 17 mV): a higher
+    // threshold could never act.
+    overvoltage: { min: 20, max: 69 },
+    undervoltage_under_load: { min: 1, max: 69 },
+    battery_recovery_voltage: { min: 0.5, max: 5 },
+    par1_value_offset_6: { min: 5, max: 100 },
     battery_capacity: { min: 1000, max: 60000 },
     speedmeter_magnets_number: { min: 1, max: 100 },
     // Above 16.3 s the firmware's 16-bit tick count overflows and stores an arbitrary time.
@@ -31,9 +35,12 @@ const FIELDS = Object.freeze({
         overvoltage: { label: 'Overvoltage cutoff', unit: 'V' },
         // Stored in 17 mV steps (CAL_BAT_V), so it comes back up to one step lower.
         undervoltage_under_load: { label: 'Undervoltage cutoff', unit: 'V', shown: (v) => v / 1000, equal: (a, b) => Math.abs(a - b) <= 17 },
+        // Firmware before 0.666 has neither of these two; what it returns there is not a setting.
+        battery_recovery_voltage: { label: 'Undervoltage recovery margin', unit: 'V', shown: (v) => v / 10, sinceLater: true },
         battery_capacity: { label: 'Battery capacity', unit: 'mAh' },
         limp_mode_soc_limit: { label: 'Limp stage 1', unit: '%' },
         limp_mode_soc_limit_stage2: { label: 'Limp stage 2', unit: '%' },
+        par1_value_offset_6: { label: 'Limp battery current', unit: '%', sinceLater: true },
         coaster_brake: { label: 'Legal speed-limit flag' },
         speedmeter_magnets_number: { label: 'Speed sensor pulses/revolution' },
         current_loading_time: { label: 'PAS timeout', unit: 's', equal: scaled(10) },
@@ -57,11 +64,20 @@ export function showLegacyValue(block, key, value) {
     return field.unit ? `${shown} ${field.unit}` : String(shown);
 }
 
-/** Keys whose value differs. No reference at all (a restored file) = every field differs. */
+/** False when a later-added field holds no valid setting: older firmware, or a file from it. */
+export function legacyFieldSupported(block, key, value) {
+    const field = FIELDS[block][key];
+    if (!field.sinceLater) return true;
+    const shown = field.shown ? field.shown(value) : value;
+    return shown >= LEGACY_RANGES[key].min && shown <= LEGACY_RANGES[key].max;
+}
+
+/** Keys whose value differs. No reference at all (a restored file) = every field differs, except
+ *  those the file holds no valid value for: there the bike keeps its own. */
 export function changedLegacyKeys(block, values, reference) {
     if (!values) return [];
     return legacyFieldKeys(block).filter((key) => {
-        if (!reference) return values[key] !== undefined;
+        if (!reference) return values[key] !== undefined && legacyFieldSupported(block, key, values[key]);
         return !(FIELDS[block][key].equal || same)(values[key], reference[key]);
     });
 }

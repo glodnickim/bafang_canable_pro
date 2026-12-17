@@ -53,6 +53,8 @@ const checks = [
     ['coaster_brake (legal speed-limit flag)', placeholder('coaster_brake'), LEGALFLAG !== 0],
     ['limp_mode_soc_limit', placeholder('limp_mode_soc_limit'), LIMP_DISABLED],
     ['limp_mode_soc_limit_stage2', placeholder('limp_mode_soc_limit_stage2'), LIMP_DISABLED],
+    ['overvoltage', placeholder('overvoltage'), define('MAX_VOLTAGE')],
+    ['undervoltage_under_load', placeholder('undervoltage_under_load'), define('VOLTAGE_MIN') * define('CAL_BAT_V')],
 ];
 
 let failures = 0;

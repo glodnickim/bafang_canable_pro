@@ -57,8 +57,10 @@ export function updateControllerUI() {
     safeSetInput(controllerElements.p1OverVoltageInput, state.controllerParams1, 'overvoltage');
     safeSetText(controllerElements.p1UnderVoltageLoadValue, state.controllerParams1?.undervoltage_under_load);
     safeSetInput(controllerElements.p1UnderVoltageLoadInput, state.controllerParams1, 'undervoltage_under_load');
-    safeSetText(controllerElements.p1UnderVoltageIdleValue, state.controllerParams1?.undervoltage);
-    safeSetInput(controllerElements.p1UnderVoltageIdleInput, state.controllerParams1, 'undervoltage');
+    safeSetText(controllerElements.p1UvRecoveryValue, state.controllerParams1?.battery_recovery_voltage);
+    safeSetInput(controllerElements.p1UvRecoveryInput, state.controllerParams1, 'battery_recovery_voltage');
+    safeSetText(controllerElements.p1LimpPowerValue, state.controllerParams1?.par1_value_offset_6);
+    safeSetInput(controllerElements.p1LimpPowerInput, state.controllerParams1, 'par1_value_offset_6');
     if (controllerElements.electricPlaceholder) controllerElements.electricPlaceholder.style.display = state.controllerParams1 ? 'none' : 'block';
 
     // Speed P1
@@ -189,7 +191,10 @@ controllerElements.saveButton.onclick = () => {
         checkP1('max_current_on_low_charge', controllerElements.p1MaxCurrentLowChargeInput, parseInt);
         checkP1('overvoltage', controllerElements.p1OverVoltageInput, parseInt);
         checkP1('undervoltage_under_load', controllerElements.p1UnderVoltageLoadInput, parseInt);
-        checkP1('undervoltage', controllerElements.p1UnderVoltageIdleInput, parseInt);
+        // The controller replaces anything outside these ranges with its default.
+        const within = (min, max) => (text) => { const n = parseInt(text, 10); return n >= min && n <= max ? n : NaN; };
+        checkP1('battery_recovery_voltage', controllerElements.p1UvRecoveryInput, within(5, 50));
+        checkP1('par1_value_offset_6', controllerElements.p1LimpPowerInput, within(5, 100));
         checkP1('battery_capacity', controllerElements.p1BattCapacityInput, parseInt);
         checkP1('limp_mode_soc_limit', controllerElements.p1LimpModeSocInput, parseInt);
         checkP1('full_capacity_range', controllerElements.p1FullRangeInput, parseInt);

@@ -298,12 +298,11 @@ function prepareParameter1WriteData(canbusInstance, value) {
             const undervoltage_under_loadBytes = intToByteArray(value.undervoltage_under_load, 2);
             new_pkg[3] = undervoltage_under_loadBytes[0]; new_pkg[4] = undervoltage_under_loadBytes[1];
         }
-        //new_pkg[5] = value.undervoltage&0xFF ?? 0xFF;
-		//new_pkg[6] = value.undervoltage>>8 ?? 0xFF;
-        if (value.undervoltage !== undefined && value.undervoltage !== null){
-            const undervoltageBytes = intToByteArray(value.undervoltage, 2);
-            new_pkg[5] = undervoltageBytes[0]; new_pkg[6] = undervoltageBytes[1];
-        }
+        // Bytes 5 and 6 are two separate settings. Files saved by older versions also carry them
+        // joined as `undervoltage`; the separate values win.
+        const joined = value.undervoltage ?? 0xFFFF;
+        new_pkg[5] = value.battery_recovery_voltage ?? (joined & 0xFF);
+        new_pkg[6] = value.par1_value_offset_6 ?? ((joined >> 8) & 0xFF);
         if (value.battery_capacity !== undefined && value.battery_capacity !== null) {
             const capBytes = intToByteArray(value.battery_capacity, 2); // 2 bytes LE
             new_pkg[7] = capBytes[0]; new_pkg[8] = capBytes[1];

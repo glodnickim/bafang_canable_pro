@@ -216,12 +216,12 @@
                             <tr>
                                 <th style="display: inline-block;">
                                     <div style="color: black; text-align: right;">Undervoltage Recovery</div>
-                                    <div style="color: blue; text-align: right;">not used yet</div>
+                                    <div style="color: blue; text-align: right;">Margin above the cutoff</div>
                                 </th> 
                                 <td>
-                                    <span id="ctrlP1UnderVoltageIdleValue" class="value-display">N/A</span> mV
-                                    <input type="number" id="ctrlP1UnderVoltageIdleInput" min="0" step="100" placeholder="New value (V)" class="form-input mt-1 w-48">
-                                    <small class="form-hint">Motor won't start if voltage is below this.</small>
+                                    <span id="ctrlP1UvRecoveryValue" class="value-display">N/A</span> × 0.1 V
+                                    <input type="number" id="ctrlP1UvRecoveryInput" min="5" max="50" step="1" placeholder="5–50 (10 = 1.0 V)" class="form-input mt-1 w-48">
+                                    <small class="form-hint">Assist returns this far above the undervoltage cutoff.</small>
                                 </td>
                             </tr>
                         </tbody>
@@ -246,12 +246,23 @@
                             <tr>
                                 <th style="display: inline-block;">
                                     <div style="color: black; text-align: right;">Limp Mode SoC Limit</div>
-                                    <div style="color: blue; text-align: right;">not used yet</div>
+                                    <div style="color: blue; text-align: right;">Limp stage 1</div>
                                 </th> 
                                 <td>
                                     <span id="ctrlP1LimpModeSocValue" class="value-display">N/A</span> %
                                     <input type="number" id="ctrlP1LimpModeSocInput" min="0" max="100" step="1" placeholder="New value (0-100 %)" class="form-input mt-1 w-48">
-                                    <small class="form-hint">SoC % below which motor power might be reduced.</small>
+                                    <small class="form-hint">SoC % below which the battery current limit starts to drop. 255 = off.</small>
+                                </td>
+                            </tr>
+                            <tr>
+                                <th style="display: inline-block;">
+                                    <div style="color: black; text-align: right;">Limp Battery Current</div>
+                                    <div style="color: blue; text-align: right;">At limp stage 2</div>
+                                </th> 
+                                <td>
+                                    <span id="ctrlP1LimpPowerValue" class="value-display">N/A</span> %
+                                    <input type="number" id="ctrlP1LimpPowerInput" min="5" max="100" step="1" placeholder="New value (5-100 %)" class="form-input mt-1 w-48">
+                                    <small class="form-hint">Percent of the maximum battery current left at stage 2 and below.</small>
                                 </td>
                             </tr>
                             <tr>

@@ -31,12 +31,9 @@ import {
     chartHost, frozenAxis, drawEditable, handleTraces, fieldHandle, handleEditor,
 } from './editable-chart.js';
 import {
-    LEGACY_RANGES, legacyFieldKeys, changedLegacyKeys, describeLegacyChanges, describeLegacyValues, writeLegacyBlockVerified,
+    LEGACY_RANGES, legacyFieldKeys, legacyFieldSupported, changedLegacyKeys, describeLegacyChanges, describeLegacyValues, writeLegacyBlockVerified,
 } from './legacy-save.js';
-
-const LIMP_FLOOR_PCT = 30;
-const LIMP_STAGE2_PCT = 15;
-const LIMP_DISABLED = 0xFF;
+import { LIMP_DISABLED, limpOn, limpStage2Active, limpPower, limpLimitPct } from './limp-curve.js';
 
 const el = (id) => document.getElementById(id);
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -60,9 +57,10 @@ function previewP1() {
     return {
         system_voltage: 48,
         current_limit: 15,
-        overvoltage: 60,
-        undervoltage: 39000,
-        undervoltage_under_load: 39000,
+        overvoltage: 59,
+        undervoltage_under_load: 29002,
+        battery_recovery_voltage: 10,
+        par1_value_offset_6: 50,
         battery_capacity: 15000,
         max_current_on_low_charge: 25,
         // CB-018: these three must match what a controller actually leaves the factory with
@@ -351,52 +349,13 @@ function createField(container, target, descriptor) {
     container.appendChild(wrapper);
 }
 
-const voltageOptions = [36, 40, 43, 48, 52, 60, 72].map((value) => ({ value, label: `${value} V` }));
+// Above 56 V the firmware cannot tell the cell count, so it has no SoC there.
+const voltageOptions = [36, 40, 43, 48, 52].map((value) => ({ value, label: `${value} V` }));
 
 function appendLimpRow(table, socRange, scale) {
     const row = table.insertRow();
     row.insertCell().textContent = socRange;
     row.insertCell().textContent = scale;
-}
-
-function limpStage1Disabled(stage1) {
-    return !isNumber(stage1) || stage1 <= 0 || stage1 === LIMP_DISABLED;
-}
-
-function limpStage2Active(stage1, stage2) {
-    return isNumber(stage2) && stage2 > 0 && stage2 < stage1 && stage2 !== LIMP_DISABLED;
-}
-
-// Mirrors compute_limp_factor() in eVistDrive firmware, including its final 30% floor clamp.
-function firmwareLimpScalePct(soc, stage1, stage2) {
-    if (limpStage1Disabled(stage1)) return 100;
-
-    const clampedSoc = Math.max(0, soc);
-    if (clampedSoc >= stage1) return 100;
-
-    let factor;
-    if (limpStage2Active(stage1, stage2)) {
-        if (clampedSoc > stage2) {
-            factor = LIMP_STAGE2_PCT
-                + (100 - LIMP_STAGE2_PCT) * (clampedSoc - stage2) / (stage1 - stage2);
-        } else {
-            factor = LIMP_FLOOR_PCT
-                + (LIMP_STAGE2_PCT - LIMP_FLOOR_PCT) * clampedSoc / stage2;
-        }
-    } else {
-        factor = LIMP_FLOOR_PCT + (100 - LIMP_FLOOR_PCT) * clampedSoc / stage1;
-    }
-    return clamp(factor, LIMP_FLOOR_PCT, 100);
-}
-
-function formatLimpSoc(value) {
-    return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
-}
-
-function limpFloorStartSoc(stage1, stage2) {
-    if (!limpStage2Active(stage1, stage2)) return 0;
-    return stage2
-        + (LIMP_FLOOR_PCT - LIMP_STAGE2_PCT) * (stage1 - stage2) / (100 - LIMP_STAGE2_PCT);
 }
 
 /*
@@ -415,71 +374,58 @@ function limpChartNode() {
         limpChartElement = document.createElement('div');
         limpChartElement.className = 'ebics-limp-chart';
         limpChartElement.id = LIMP_CHART_ID;
+        // First drawn while the tab is hidden, where it has no width. Redraw once it gets one, or
+        // the picture and the drag handles disagree about where a point is.
+        let width = 0;
+        if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
+            if (!limpChartElement.clientWidth || limpChartElement.clientWidth === width) return;
+            width = limpChartElement.clientWidth;
+            requestAnimationFrame(updateLimpSocSummary);
+        }).observe(limpChartElement);
     }
     return limpChartElement;
 }
 
-// The two thresholds, described by the very field descriptors the boxes above are built from.
-// Kept next to the fields themselves (renderLimitsFields) so the two cannot drift apart.
+// What the handles may do to each field: the same ranges as the boxes above.
 const LIMP_FIELD_DESCRIPTORS = [
-    { key: 'limp_mode_soc_limit', label: 'Limp SoC stage 1 threshold', unit: '%', min: 1, max: 100, step: 1 },
-    { key: 'limp_mode_soc_limit_stage2', label: 'Limp SoC stage 2 threshold', unit: '%', min: 1, max: 100, step: 1 },
+    { key: 'limp_mode_soc_limit', label: 'Limp SoC stage 1', unit: '%', min: 1, max: 100, step: 1 },
+    { key: 'limp_mode_soc_limit_stage2', label: 'Limp SoC stage 2', unit: '%', min: 1, max: 100, step: 1 },
+    { key: 'par1_value_offset_6', label: 'Limp battery current', unit: '%', ...LEGACY_RANGES.par1_value_offset_6, step: 1 },
 ];
 
-function renderLimpSocChart(chart, stage1, stage2) {
+function renderLimpSocChart(chart, stage1, stage2, power, powerSupported) {
     if (!chart || !globalThis.Plotly) return;
 
     const host = chartHost(LIMP_CHART_ID);
     if (!host) return;
-    const disabled = limpStage1Disabled(stage1);
+    const disabled = !limpOn(stage1);
     const stage2Enabled = limpStage2Active(stage1, stage2);
-    const floorStart = limpFloorStartSoc(stage1, stage2);
+    const limitAt = (soc) => limpLimitPct(soc, stage1, stage2, power);
     // Frozen while dragging: the axis end is derived from Stage 1, which is what the handle
     // moves — an axis that followed it would make the drag chase itself.
     const maxSoc = disabled
         ? 100
         : Math.min(100, frozenAxis(host, 'x', Math.max(15, stage1 * 1.25), 5));
-    const points = new Set(Array.from({ length: 241 }, (_, index) => maxSoc * index / 240));
-    [0, maxSoc, stage1, stage2Enabled ? stage2 : null, stage2Enabled ? floorStart : null]
-        .filter((value) => isNumber(value) && value >= 0 && value <= maxSoc)
-        .forEach((value) => points.add(value));
-    const socValues = [...points].sort((a, b) => a - b);
-    const limitValues = socValues.map((soc) => firmwareLimpScalePct(soc, stage1, stage2));
+    // Straight segments only, so the corners are the whole curve.
+    const socValues = [...new Set([0, maxSoc, ...(disabled ? [] : [stage1]), ...(stage2Enabled ? [stage2] : [])])]
+        .filter((value) => value <= maxSoc).sort((a, b) => a - b);
 
     const traces = [{
         x: socValues,
-        y: limitValues,
-        name: 'Effective firmware limit',
+        y: socValues.map(limitAt),
+        name: 'Battery current limit',
         type: 'scatter',
         mode: 'lines',
         fill: 'tozeroy',
         fillcolor: 'rgba(37, 99, 235, 0.12)',
         line: { color: '#2563eb', width: 3 },
-        hovertemplate: 'Displayed SoC: %{x:.2f}%<br>Phase-current limit: %{y:.1f}%<extra></extra>',
     }];
 
-    if (!disabled) {
-        const markerSoc = stage2Enabled ? [stage1, stage2, floorStart] : [stage1, 0];
-        const markerText = stage2Enabled
-            ? ['Stage 1', 'Stage 2 (clamped)', '30% floor starts']
-            : ['Stage 1', '30% floor'];
-        traces.push({
-            x: markerSoc,
-            y: markerSoc.map((soc) => firmwareLimpScalePct(soc, stage1, stage2)),
-            text: markerText,
-            name: 'Firmware points',
-            type: 'scatter',
-            mode: 'markers',
-            marker: { color: '#ea580c', size: 8 },
-            hovertemplate: '%{text}<br>Displayed SoC: %{x:.2f}%<br>Effective limit: %{y:.1f}%<extra></extra>',
-        });
-    }
-
     /*
-     * The two thresholds are the two corners of this curve, and both are a SoC — a position
-     * along the x axis — so they slide left and right. The axis runs backwards (100 % on the
-     * left, empty on the right) because that is the direction a ride goes; the drag maths is
-     * a straight linear map either way.
+     * The thresholds are a SoC, so they slide left and right; the current left at stage 2 is the
+     * height of the flat part and slides up and down. The axis runs backwards (100 % on the left,
+     * empty on the right) because that is the direction a ride goes; the drag maths is a straight
+     * linear map either way.
      *
      * A threshold whose switch is off gets no handle: turning limp mode on is a decision, not
      * something to stumble into by brushing the chart.
@@ -493,17 +439,23 @@ function renderLimpSocChart(chart, stage1, stage2) {
     const handles = [
         fieldHandle(edit, 'limp_mode_soc_limit', {
             axis: 'x', x: stage1, y: 100, value: stage1, color: '#ea580c',
-            label: 'Stage 1 — limp starts here', disabled,
+            label: 'Stage 1 — the limit starts to drop', disabled,
         }),
         fieldHandle(edit, 'limp_mode_soc_limit_stage2', {
-            axis: 'x', x: stage2, y: firmwareLimpScalePct(stage2, stage1, stage2), value: stage2,
-            color: '#ea580c', label: 'Stage 2 — steeper slope below here',
+            axis: 'x', x: stage2, y: limitAt(stage2), value: stage2,
+            color: '#ea580c', label: 'Stage 2 — constant from here down',
             disabled: !stage2Enabled,
         }),
+        fieldHandle(edit, 'par1_value_offset_6', {
+            axis: 'y', x: stage2Enabled ? stage2 / 2 : 0, y: limpPower(power), value: limpPower(power),
+            color: '#16a34a', label: 'Battery current left',
+            disabled: disabled || !powerSupported,
+        }),
     ];
-    traces.push(...handleTraces(handles, 'Drag a threshold'));
+    traces.push(...handleTraces(handles, 'Drag a point'));
 
     const layout = {
+        width: chart.clientWidth || undefined,
         height: 280,
         margin: { t: 18, r: 12, b: 48, l: 52 },
         paper_bgcolor: 'rgba(0,0,0,0)',
@@ -521,7 +473,7 @@ function renderLimpSocChart(chart, stage1, stage2) {
             zerolinecolor: '#93c5fd',
         },
         yaxis: {
-            title: 'Phase-current limit',
+            title: 'Battery current limit',
             range: yRange,
             fixedrange: true,
             automargin: false,
@@ -536,7 +488,7 @@ function renderLimpSocChart(chart, stage1, stage2) {
         xRange,
         yRange,
         grab: 'point',
-        description: 'Low-SoC limp. Drag a threshold left or right, or use the arrow keys.',
+        description: 'Low-SoC battery current limit. Drag a point, or use the arrow keys.',
         // The draft is what every other control on this tab edits; nothing here reaches the
         // controller until the tab's own Write button is pressed.
         onChange: handleEditor(ensureDraft().p1, edit, updateLimpSocSummary),
@@ -550,31 +502,34 @@ function updateLimpSocSummary() {
     const p1 = ensureDraft().p1 || {};
     const stage1 = Number(p1.limp_mode_soc_limit);
     const stage2 = Number(p1.limp_mode_soc_limit_stage2);
-    const stage1Disabled = limpStage1Disabled(stage1);
-    const stage2Active = limpStage2Active(stage1, stage2);
+    const power = limpPower(p1.par1_value_offset_6);
+    const powerSupported = legacyFieldSupported('p1', 'par1_value_offset_6', p1.par1_value_offset_6);
+    const limited = (pct) => `${pct}% (${Number((p1.current_limit * pct / 100).toFixed(1))} A)`;
 
     const { table, chart, noteElement } = limpSummaryNodes(summary);
     while (table.rows.length) table.deleteRow(0);
 
-    let note = '';
-    if (stage1Disabled) {
-        appendLimpRow(table, 'All SoC values', '100%');
-        note = 'Stage 1 set to 0 or 255 disables SoC-based limp.';
-    } else if (stage2Active) {
-        const floorStart = limpFloorStartSoc(stage1, stage2);
-        appendLimpRow(table, `SoC ≥ ${stage1}%`, '100%');
-        appendLimpRow(table, `${formatLimpSoc(floorStart)}% < SoC < ${stage1}%`, `30% → 100%`);
-        appendLimpRow(table, `0% ≤ SoC ≤ ${formatLimpSoc(floorStart)}%`, `${LIMP_FLOOR_PCT}%`);
-        note = `The raw Stage 2 formula requests ${LIMP_STAGE2_PCT}%, but firmware clamps every result below ${LIMP_FLOOR_PCT}% back to ${LIMP_FLOOR_PCT}%.`;
+    const notes = [];
+    if (!limpOn(stage1)) {
+        appendLimpRow(table, 'All SoC values', limited(100));
+        notes.push('Limp mode is off.');
     } else {
-        appendLimpRow(table, `SoC ≥ ${stage1}%`, '100%');
-        appendLimpRow(table, `0% < SoC < ${stage1}%`, `100% → ${LIMP_FLOOR_PCT}%`);
-        appendLimpRow(table, 'SoC = 0%', `${LIMP_FLOOR_PCT}%`);
-        note = 'Stage 2 is inactive unless it is greater than 0 and lower than Stage 1.';
+        appendLimpRow(table, `SoC ≥ ${stage1}%`, limited(100));
+        if (limpStage2Active(stage1, stage2)) {
+            appendLimpRow(table, `SoC ${stage1}% → ${stage2}%`, `falls to ${power}%`);
+            appendLimpRow(table, `SoC ≤ ${stage2}%, until the undervoltage cutoff`, limited(power));
+        } else {
+            appendLimpRow(table, `SoC ${stage1}% → 0%`, `falls to ${power}%`);
+            appendLimpRow(table, 'SoC = 0%', limited(power));
+            notes.push('Stage 2 is off or not below stage 1, so the limit falls all the way to 0% SoC.');
+        }
+        notes.push('Assist that draws less than the limit is not reduced. Walk Assist is limited too.');
+        notes.push('The limit rises again only after charging or a restart, not when the voltage recovers.');
     }
+    if (!powerSupported) notes.push('This firmware does not report the stage 2 current; its real curve may differ. Update the motor firmware.');
 
-    noteElement.textContent = `${note} Firmware refreshes this scale about once per second from displayed SoC. Legacy Startup Boost is a separate path and can temporarily exceed the scaled ceiling.`;
-    renderLimpSocChart(chart, stage1, stage2);
+    noteElement.textContent = notes.join(' ');
+    renderLimpSocChart(chart, stage1, stage2, power, powerSupported);
 }
 
 /*
@@ -590,7 +545,7 @@ function limpSummaryNodes(summary) {
     if (!limpNodes || limpNodes.summary !== summary || !summary.contains(limpNodes.chart)) {
         const title = document.createElement('div');
         title.className = 'ebics-limp-title';
-        title.textContent = 'Low-SoC limp scales phase-current max from displayed SoC:';
+        title.textContent = 'Battery current limit at low SoC:';
         const table = document.createElement('table');
         table.className = 'ebics-limp-table';
         const chart = limpChartNode();
@@ -608,35 +563,50 @@ function renderLimitsFields() {
     const speed = el('ebicsLimitsSpeedFields');
     if (electrical) electrical.innerHTML = '';
     if (speed) speed.innerHTML = '';
+    const supported = (key) => legacyFieldSupported('p1', key, draft.p1[key]);
 
     [
         { key: 'system_voltage', label: 'System voltage', options: voltageOptions,
-            help: 'Nominal battery voltage. Used by the controller for voltage-based calculations — set it to match your actual pack, not just a round number.' },
+            help: 'Nominal battery voltage. Tells the controller the number of cells for SoC and range: 36 V = 10S, 40 V = 11S, 43 V = 12S, 48 V = 13S, 52 V = 14S. It switches nothing off.' },
         { key: 'current_limit', label: 'Maximum battery current', unit: 'A', ...LEGACY_RANGES.current_limit, step: 1,
-            help: 'Hard ceiling on current drawn from the battery, across all assist levels and Walk Assist. Protects the battery/BMS — separate from, and on top of, the Max Power and Max Torque limits of each mode in the eVistDrive Profiles tab.' },
+            help: 'Hard ceiling on current drawn from the battery, across all assist levels and Walk Assist. Protects the battery/BMS — separate from, and on top of, the Max Power and Max Torque limits of each mode in the eVistDrive Profiles tab.',
+            onChange: updateLimpSocSummary, liveUpdate: true },
         { key: 'overvoltage', label: 'Overvoltage cutoff', unit: 'V', ...LEGACY_RANGES.overvoltage, step: 1,
-            help: 'Controller cuts off if pack voltage rises above this (e.g. during strong regen/braking on a full battery). Set above your pack\'s true full-charge voltage, not at or below it.' },
+            help: 'Above this voltage the motor does not run and the display shows error 07. Assist returns 1 V below it. Set it above the full-charge voltage (11S: 46.2 V, 13S: 54.6 V).' },
         {
             key: 'undervoltage_under_load', label: 'Undervoltage cutoff under load', unit: 'V', ...LEGACY_RANGES.undervoltage_under_load, step: 0.1,
-            fromNative: (value) => value / 1000, toNative: (value) => Math.round(value * 1000),
-            help: 'Controller cuts off if pack voltage sags below this while under load. Set below your pack\'s real resting voltage at low charge, but high enough to protect the cells — check your BMS/cell specs.',
+            fromNative: (value) => Number((value / 1000).toFixed(1)), toNative: (value) => Math.round(value * 1000),
+            help: 'Below this voltage all assist stops at once. After about 5 s below it the bike switches off. Set it low enough for the voltage sag under load, but high enough to protect the cells.',
+        },
+        {
+            key: 'battery_recovery_voltage', label: 'Undervoltage recovery margin', unit: 'V', ...LEGACY_RANGES.battery_recovery_voltage, step: 0.1,
+            disabled: !supported('battery_recovery_voltage'),
+            fromNative: (value) => (supported('battery_recovery_voltage') ? value / 10 : ''), toNative: (value) => Math.round(value * 10),
+            help: 'After an undervoltage cut, assist returns when the voltage is this far above the cutoff. Default 1.0 V. Greyed out: the motor firmware is too old.',
         },
         { key: 'battery_capacity', label: 'Battery capacity', unit: 'mAh', ...LEGACY_RANGES.battery_capacity, step: 100,
             help: 'Nominal battery capacity, used for the range/remaining-capacity estimate shown on the display. Doesn\'t affect how the motor is driven.' },
         {
-            key: 'limp_mode_soc_limit', label: 'Limp SoC stage 1 threshold', unit: '%', min: 1, max: 100, step: 1,
+            key: 'limp_mode_soc_limit', label: 'Limp SoC stage 1', unit: '%', min: 1, max: 100, step: 1,
             // 255 is the firmware's "off"; so is 0. A fresh controller ships with both off.
             disabledValue: LIMP_DISABLED, enableLabel: 'Limp mode on', enableDefault: 20,
-            help: 'Below this displayed SoC, firmware starts reducing the phase-current limit. Unticked means limp mode is off — which is how a controller leaves the factory.',
+            help: 'Below this SoC the battery current limit starts to drop. Unticked: no reduction (factory setting).',
             onChange: updateLimpSocSummary,
             liveUpdate: true,
         },
         {
-            key: 'limp_mode_soc_limit_stage2', label: 'Limp SoC stage 2 threshold', unit: '%', min: 1, max: 100, step: 1,
+            key: 'limp_mode_soc_limit_stage2', label: 'Limp SoC stage 2', unit: '%', min: 1, max: 100, step: 1,
             disabledValue: LIMP_DISABLED, enableLabel: 'Second stage on', enableDefault: 10,
-            help: 'A steeper second slope below this SoC. Only does anything when it is lower than Stage 1. Its raw 15% request is clamped by firmware to the 30% floor. Unticked means one slope only.',
+            help: 'The drop ends here; below it the limit stays constant until the undervoltage cutoff. Must be below stage 1. Unticked: the limit falls all the way to 0% SoC.',
             onChange: updateLimpSocSummary,
             liveUpdate: true,
+        },
+        {
+            key: 'par1_value_offset_6', label: 'Limp battery current', unit: '%', ...LEGACY_RANGES.par1_value_offset_6, step: 1,
+            disabled: !supported('par1_value_offset_6'),
+            fromNative: (value) => (supported('par1_value_offset_6') ? value : ''),
+            help: 'Battery current left at stage 2 and below, in percent of Maximum battery current. Default 50%. Assist that draws less is not reduced. Greyed out: the motor firmware is too old.',
+            onChange: updateLimpSocSummary,
         },
     ].forEach((field) => createField(electrical, draft.p1, field));
     updateLimpSocSummary();

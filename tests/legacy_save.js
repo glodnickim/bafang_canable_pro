@@ -32,7 +32,7 @@ const source = (file) => { try { return fs.readFileSync(path.join(FIRMWARE, file
 
     const p1 = {
         system_voltage: 48, current_limit: 15, overvoltage: 59, undervoltage_under_load: 38998, battery_capacity: 14000,
-        limp_mode_soc_limit: 255, limp_mode_soc_limit_stage2: 255, coaster_brake: true, speedmeter_magnets_number: 1,
+        limp_mode_soc_limit: 255, limp_mode_soc_limit_stage2: 255, battery_recovery_voltage: 10, par1_value_offset_6: 50, coaster_brake: true, speedmeter_magnets_number: 1,
         current_loading_time: 0.1, par1_value_offset_62: 7,
     };
     const speed = { speed_limit: 25, circumference: 2218, wheel_diameter: { text: '29', code: [0xD1, 1] } };

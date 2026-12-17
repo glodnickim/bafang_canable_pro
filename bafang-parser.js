@@ -199,10 +199,9 @@ class BafangCanControllerParser {
             system_voltage: packet.data[0], // Assuming SystemVoltage type handled elsewhere
             current_limit: packet.data[1],
             overvoltage: packet.data[2],
-            undervoltage: packet.data[5]+(packet.data[6]<<8),
             undervoltage_under_load: packet.data[3]+(packet.data[4]<<8),
-            battery_recovery_voltage: packet.data[5],
-			par1_value_offset_6: packet.data[6],
+            battery_recovery_voltage: packet.data[5], // eVistDrive: 0.1 V above the cutoff before assist returns
+			par1_value_offset_6: packet.data[6], // eVistDrive: % of battery current left at limp stage 2
             battery_capacity: (packet.data[8] << 8) + packet.data[7],
             max_current_on_low_charge: packet.data[9],
 			limp_mode_soc_limit: packet.data[10], 
