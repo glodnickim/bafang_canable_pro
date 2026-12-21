@@ -1126,9 +1126,9 @@ class FwUpdater {
             }
             if (this.strictChunkEcho && this.controllerFrames > 0 && this.NUM_CHUNKS > 0x3005) {
                 this.logMessage(`The motor controller is talking on the bus (${this.controllerFrames} frames so far). `
-                    + 'eVistDrive controller firmware that restarts on an addressed 0x3005 will reset at HMI chunk '
-                    + `0x3005 (~${Math.round(0x3005 / this.NUM_CHUNKS * 100)}%) and cut the display supply. `
-                    + 'If the update stops there, that is the cause.', 'WARN');
+                    + 'Only eVistDrive controller firmware older than 0.668 restarts at HMI chunk '
+                    + `0x3005 (~${Math.round(0x3005 / this.NUM_CHUNKS * 100)}%) and cuts the display supply; `
+                    + 'if the update stops there, update the motor first.', 'INFO');
             }
             await delay(20);
             if(this.readyIdSent.includes('4000')){
