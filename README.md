@@ -6,6 +6,12 @@
  - Canable with STM32F072 or STM32G431 processor and candlelight firmware ([Ebay](https://www.ebay.com/itm/156316405598),[Aliexpress](https://pl.aliexpress.com/item/1005006029234562.html))
  - 5 pin Cable with male and famale plugs ([Ebay](https://www.ebay.com/itm/197421023105),[Aliexpress](https://pl.aliexpress.com/item/1005005307670708.html))
 
+## v1.0.36
+
+- Wgrywanie firmware silnika: CANable sam przełącza silnik w tryb wgrywania. Robi to tylko wtedy, gdy przez co najmniej 0,6 s widzi postój: prędkość 0 i prąd poniżej 1 A. Gdy silnik jedzie, jest obciążony albo nie odpowiada, CANable prosi o ręczne wyłączenie i włączenie zasilania, jak dotąd. Przed przełączeniem nie pedałuj.
+- Gdy adapter się zawiesi, program każe go odłączyć i podłączyć ponownie. Pokazuje też prawdziwy wynik resetu, także w wersji w przeglądarce.
+- Kolejna próba wgrywania nie miesza się już z resztkami poprzedniej.
+
 ## v1.0.35
 
 - Logs (wersja w przeglądarce): przycisk „Delete all logs” kasuje wszystkie wcześniejsze sesje naraz. Trwająca sesja zostaje.
