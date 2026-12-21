@@ -250,6 +250,7 @@ class WebUsbDeviceAdapter {
         try { await this.dev.reset(); }
         catch (e) { console.warn(`[webusb] reset() not available here, continuing: ${e.message}`); }
     }
+    async resetStrict() { await this.dev.reset(); }
     async selectConfiguration(n) {
         if (this.dev.configuration && this.dev.configuration.configurationValue === n) return;
         await this.dev.selectConfiguration(n);

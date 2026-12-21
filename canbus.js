@@ -1248,7 +1248,8 @@ class CanBusService extends EventEmitter {
         this.emit('can_status', false, 'adapter reset after a stuck write');
         if (!usb) return { attempted: false, ok: false, error: 'USB device unavailable' };
         try {
-            await usb.reset();
+            if (typeof usb.resetStrict === 'function') await usb.resetStrict();
+            else await usb.reset();
             return { attempted: true, ok: true, error: null };
         } catch (error) {
             return { attempted: true, ok: false, error: error.message || String(error) };

@@ -42,6 +42,17 @@ async function scenario(mode, options = {}) {
         if (options.racingReadiness && operationNumber === 1) return new Promise(resolve => schedule(6500, () => { fenceSettled = true; resolve(true); }));
         return options.hungClose ? new Promise(() => {}) : Promise.resolve(!options.failedClose);
     };
+    if (options.webusbAdapter) {
+        bus.canDevice = { gs_usb: options.webusbAdapter };
+        const emergencyReset = require('../canbus').emergencyResetAdapter;
+        bus.emergencyResetAdapter = async () => {
+            resetCalls++;
+            const result = await emergencyReset.call(bus);
+            options.resetResults.push(result);
+            return result;
+        };
+        bus.close = async () => { closeCalls++; await options.webusbAdapter.close(); return true; };
+    }
     bus.sendRawFrame = async (id, data) => {
         if (updater.bootEntryTimedOut) sendsAfterAbort++;
         const frame = { id: parseInt(id, 16) & 0x1fffffff, data, time: now, submittedAt: now, attempt };
@@ -166,6 +177,36 @@ async function scenario(mode, options = {}) {
 const entries = frames => frames.filter(f => f.id === 0x05103005);
 const manual = logs => logs.filter(x => x.message.includes('manual entry'));
 async function main() {
+    // Load the actual browser shim without replacing Node's globals or starting its timers.
+    const shimContext = {
+        console: { ...console, warn() {} }, TextEncoder, TextDecoder, URL, performance, navigator: { userAgent: 'test' },
+        setTimeout, clearTimeout, setInterval() {}, clearInterval() {},
+        MessageChannel: class { constructor() { this.port1 = {}; this.port2 = { postMessage() {} }; } },
+    };
+    vm.runInNewContext(fs.readFileSync(require.resolve('../ui/webusb/node-shim.js'), 'utf8'), shimContext);
+    for (const rejects of [true, false]) {
+        let resetCalls = 0;
+        let closes = 0;
+        const device = {
+            opened: true,
+            async reset() { resetCalls++; if (rejects) throw new Error('USB reset refused'); },
+            async close() { closes++; this.opened = false; },
+        };
+        shimContext.NodeShim.selectDevice(device);
+        const adapter = await new (shimContext.NodeShim.require('usb').WebUSB)().requestDevice();
+        // The same reset used by gsusb startup remains tolerant of rejection.
+        await adapter.reset();
+        assert.equal(resetCalls, 1);
+        const resetResults = [];
+        const outcome = await scenario('CONTROLER', { status: true, hungEntry: true, webusbAdapter: adapter, resetResults });
+        assert.equal(resetCalls, 2);
+        assert.equal(closes, 1, 'underlying USB close must be attempted');
+        assert.equal(outcome.closeCalls, 1);
+        assert.equal(resetResults[0].ok, !rejects);
+        assert.equal(resetResults[0].error, rejects ? 'USB reset refused' : null);
+        assert.ok(outcome.logs.some(x => x.message.includes(rejects ? 'Adapter reset failed - UNPLUG IT NOW' : 'USB reset sent to the adapter.')));
+        assert.ok(outcome.logs.some(x => x.message.includes('Unplug the CANable adapter from USB')));
+    }
     for (const mode of ['CONTROLER', 'HMI']) {
         const lateReadiness = await scenario(mode, { lateLoop: 'readiness' });
         assert.equal(lateReadiness.attempt, 2);
