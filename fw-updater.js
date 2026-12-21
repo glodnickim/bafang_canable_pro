@@ -9,8 +9,8 @@ const delayUs = 300; // Extra delay between chunks (microseconds, adjust if need
 const MOTOR_STATIONARY_CURRENT_LIMIT_A = 1.0;
 const MOTOR_STATUS_WAIT_MS = 4000;
 const MOTOR_STATIONARY_MAX_GAP_MS = 500;
-// Observe a full five seconds after the HMI hold to allow a delayed motor response.
-const HMI_MOTOR_OBSERVATION_MS = 5000;
+const HMI_MOTOR_OBSERVATION_MS = 15000;
+const HMI_RESTART_WAIT_MS = 15000;
 const MOTOR_ENTRY_SEND_TIMEOUT_MS = 300;
 const MOTOR_ENTRY_DRAIN_TIMEOUT_MS = 500;
 const MOTOR_ENTRY_TIMEOUT_ERROR = 'The adapter did not confirm sending the motor bootloader request. Unplug the CANable adapter from USB, which discards anything it still holds, plug it in again, then retry. To enter manually, switch the bike off and on during step 1.';
@@ -108,6 +108,7 @@ class FwUpdater {
         this.dataPhaseStarted = false;   // set once the first data chunk is about to go out
         this.otherNodeFrames = 0;        // received non-motor, non-host frames
         this.controllerFrames = 0;       // frames whose source is the motor controller (node 2)
+        this.hmiFrames = 0;              // frames from the display (node 3)
         this.addressedBootEntry = false;
         this.controllerLastSeenAt = null;
         this.leadingIdNum = "8"; // The leading number for the ID, e.g., 8 for 82F83200
@@ -263,6 +264,7 @@ class FwUpdater {
             this.logMessage(`RX ${idHex} DLC:${dlc} Data:${dataHex}`, 'RX', false);
             const efid = rawFrame.can_id & 0x1FFFFFFF;
             const source = (efid >>> 24) & 0x1F;
+            if (source === 3) this.hmiFrames++;
             if (source !== 2 && source !== 5) this.otherNodeFrames++;
             if (source === 2) {
                 this.controllerFrames++;
@@ -1032,13 +1034,16 @@ class FwUpdater {
     }
     async checkMotorAfterHmiUpdate() {
         if (!this.controllerFrames || this.controllerLastSeenAt === null) return;
+        const hmiFrames = this.hmiFrames;
+        const deadline = Date.now() + HMI_RESTART_WAIT_MS;
+        while (this.canbus.isConnected() && this.hmiFrames === hmiFrames && Date.now() < deadline) {
+            await delay(Math.min(100, deadline - Date.now()));
+        }
+        if (!this.canbus.isConnected() || this.hmiFrames === hmiFrames) return;
         const motorFrames = this.controllerFrames;
-        const otherFrames = this.otherNodeFrames;
         await delay(HMI_MOTOR_OBSERVATION_MS);
-        if (this.canbus.isConnected() && this.controllerFrames === motorFrames &&
-            this.otherNodeFrames > otherFrames &&
-            Date.now() - this.controllerLastSeenAt >= HMI_MOTOR_OBSERVATION_MS) {
-            this.logMessage('The display accepted the firmware, but the motor controller is not answering. Switch the bike off, disconnect the battery for 10 s and connect it again.', 'WARN');
+        if (this.canbus.isConnected() && this.controllerFrames === motorFrames) {
+            this.logMessage('The display is updated. If the motor does not respond (no assist, no data on the display), switch the bike off and on. If that does not help, disconnect the battery for 10 s.', 'INFO');
         }
     }
     async announceFirmwareUpgradeEndOld() {
