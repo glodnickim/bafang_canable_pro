@@ -9,6 +9,8 @@ const delayUs = 300; // Extra delay between chunks (microseconds, adjust if need
 const MOTOR_STATIONARY_CURRENT_LIMIT_A = 1.0;
 const MOTOR_STATUS_WAIT_MS = 4000;
 const MOTOR_STATIONARY_MAX_GAP_MS = 500;
+// Observe a full five seconds after the HMI hold to allow a delayed motor response.
+const HMI_MOTOR_OBSERVATION_MS = 5000;
 const MOTOR_ENTRY_SEND_TIMEOUT_MS = 300;
 const MOTOR_ENTRY_DRAIN_TIMEOUT_MS = 500;
 const MOTOR_ENTRY_TIMEOUT_ERROR = 'The adapter did not confirm sending the motor bootloader request. Unplug the CANable adapter from USB, which discards anything it still holds, plug it in again, then retry. To enter manually, switch the bike off and on during step 1.';
@@ -104,6 +106,7 @@ class FwUpdater {
         this.frameTraceCount = 0;
         this.lastErrorFrameId = 0;
         this.dataPhaseStarted = false;   // set once the first data chunk is about to go out
+        this.otherNodeFrames = 0;        // received non-motor, non-host frames
         this.controllerFrames = 0;       // frames whose source is the motor controller (node 2)
         this.addressedBootEntry = false;
         this.controllerLastSeenAt = null;
@@ -259,7 +262,9 @@ class FwUpdater {
             // so recording all of it costs nothing and shows what we ignore.
             this.logMessage(`RX ${idHex} DLC:${dlc} Data:${dataHex}`, 'RX', false);
             const efid = rawFrame.can_id & 0x1FFFFFFF;
-            if (((efid >>> 24) & 0x1F) === 2) {
+            const source = (efid >>> 24) & 0x1F;
+            if (source !== 2 && source !== 5) this.otherNodeFrames++;
+            if (source === 2) {
                 this.controllerFrames++;
                 this.controllerLastSeenAt = Date.now();
                 // Realtime 1: bafang-parser.js package1, speed and current in bytes 0..3.
@@ -992,6 +997,7 @@ class FwUpdater {
                 await this.sendRawFrameWithRetry('5FF3005', '00');
                 await delay(this.upgradeEndKeepaliveMs);
             }
+            await this.checkMotorAfterHmiUpdate();
             this.logMessage('HMI accepted the firmware. Session finished; power-cycle the display if it has not started. Automatic startup has not been verified.', 'INFO');
             return;
         }
@@ -1023,6 +1029,17 @@ class FwUpdater {
         }
         await this.sendRawFrameWithRetry("5FF3005","01");
         await delay(500);
+    }
+    async checkMotorAfterHmiUpdate() {
+        if (!this.controllerFrames || this.controllerLastSeenAt === null) return;
+        const motorFrames = this.controllerFrames;
+        const otherFrames = this.otherNodeFrames;
+        await delay(HMI_MOTOR_OBSERVATION_MS);
+        if (this.canbus.isConnected() && this.controllerFrames === motorFrames &&
+            this.otherNodeFrames > otherFrames &&
+            Date.now() - this.controllerLastSeenAt >= HMI_MOTOR_OBSERVATION_MS) {
+            this.logMessage('The display accepted the firmware, but the motor controller is not answering. Switch the bike off, disconnect the battery for 10 s and connect it again.', 'WARN');
+        }
     }
     async announceFirmwareUpgradeEndOld() {
         this.logMessage('Step 8: Announcing firmware upgrade end...', 'INFO');
