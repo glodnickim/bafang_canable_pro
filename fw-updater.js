@@ -6,12 +6,32 @@ const CHUNK_SIZE = 8; // Bytes per chunk
 const HEADER_SIZE = 16; // The first 16 hex bytes to be excluded from the data transfer
 const delayMs = 2; // Delay between steps (milliseconds, adjust if needed)
 const delayUs = 300; // Extra delay between chunks (microseconds, adjust if needed)
+const MOTOR_STATIONARY_CURRENT_LIMIT_A = 1.0;
+const MOTOR_STATUS_WAIT_MS = 4000;
+const MOTOR_STATIONARY_MAX_GAP_MS = 500;
+const MOTOR_ENTRY_SEND_TIMEOUT_MS = 300;
+const MOTOR_ENTRY_DRAIN_TIMEOUT_MS = 500;
+const MOTOR_ENTRY_TIMEOUT_ERROR = 'The adapter did not confirm sending the motor bootloader request. Unplug the CANable adapter from USB, which discards anything it still holds, plug it in again, then retry. To enter manually, switch the bike off and on during step 1.';
+
+async function boundedWait(promise, ms) {
+    let timer;
+    try {
+        return await Promise.race([promise.then(() => true), new Promise(resolve => {
+            timer = setTimeout(() => resolve(false), ms);
+        })]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
 
 class FwUpdater {
 
     constructor(canbus, ws=null){
         this.canbus = canbus;
         this.ws = ws;
+        this._attemptGen = 0;
+        this.bootEntryAttempts = 0;
+        this.manualEntryShown = false;
         this.init()
         this.setupCunbus()
         this.delayUs = delayUs;
@@ -35,6 +55,15 @@ class FwUpdater {
         this.debugStallAtChunk = Number(process.env.FW_DEBUG_STALL_CHUNK) || 5000;
     }
     init(){
+        this.motorStatusAt = null;
+        this.lastBootEntrySentAt = null;
+        this.bootEntryAborted = false;
+        this.bootEntryTimedOut = false;
+        this.motorSpeed = null;
+        this.motorCurrent = null;
+        this.stationaryCount = 0;
+        this.stationarySince = null;
+        this.nonStationaryCount = 0;
         this.firmwareBuffer = null; // Buffer to hold the firmware file content
         this.FIRMWARE_FILE_SIZE = 0; // Will be set after reading the file
         this.NUM_CHUNKS = 0;         // Will be calculated after reading the file
@@ -49,6 +78,7 @@ class FwUpdater {
         this.lastChunkId = null; // Will be set after the last chunk number is calculated
         this.timeout = 15000; // 15 seconds timeout;
         this.startTime = Date.now();
+        this.readyDeadline = this.startTime + this.timeout;
         this.progress = 0; // procentage
         this.end = false;
         this.lastChunkSendIndex = -1;
@@ -75,6 +105,7 @@ class FwUpdater {
         this.lastErrorFrameId = 0;
         this.dataPhaseStarted = false;   // set once the first data chunk is about to go out
         this.controllerFrames = 0;       // frames whose source is the motor controller (node 2)
+        this.addressedBootEntry = false;
         this.controllerLastSeenAt = null;
         this.leadingIdNum = "8"; // The leading number for the ID, e.g., 8 for 82F83200
         this.chunksACKObject = {}; // Object to track ACKs for each 
@@ -88,6 +119,7 @@ class FwUpdater {
         this.chunkEndPrefix = '6';
     }
     setupForNewMotor(){
+        this.addressedBootEntry = true;
         this.readyIdSent =       '5114000'; 
         this.readyIdAck =        '22A4000'; 
         this.firstPackageId =    '5104001'; 
@@ -230,6 +262,23 @@ class FwUpdater {
             if (((efid >>> 24) & 0x1F) === 2) {
                 this.controllerFrames++;
                 this.controllerLastSeenAt = Date.now();
+                // Realtime 1: bafang-parser.js package1, speed and current in bytes 0..3.
+                if (efid === 0x02F83201 && dlc === 8 && rawFrame.data.byteLength >= 8) {
+                    this.motorSpeed = rawFrame.data.getUint16(0, true) / 100;
+                    this.motorCurrent = rawFrame.data.getUint16(2, true) / 100;
+                    const previousStatusAt = this.motorStatusAt;
+                    this.motorStatusAt = Date.now();
+                    if (this.motorSpeed === 0 && this.motorCurrent < MOTOR_STATIONARY_CURRENT_LIMIT_A) {
+                        if (previousStatusAt !== null && this.motorStatusAt - previousStatusAt > MOTOR_STATIONARY_MAX_GAP_MS)
+                            this.stationaryCount = 0;
+                        if (this.stationaryCount === 0) this.stationarySince = this.motorStatusAt;
+                        this.stationaryCount++;
+                    } else {
+                        this.stationaryCount = 0;
+                        this.stationarySince = null;
+                        this.nonStationaryCount++;
+                    }
+                }
             }
             // 13FF3000 is what the DPC245 bootloader sends when it starts: zero once on entry,
             // then its elapsed milliseconds every 10 s (captures 2026-10-08 and 2026-10-09).
@@ -382,7 +431,8 @@ class FwUpdater {
         }
         return true;
     }
-    async sendRawFrameWithRetry(id,data,retries = 3, pipeline = false){
+    async sendRawFrameWithRetry(id,data,retries = 3, pipeline = false, gen = null){
+        if (this.bootEntryTimedOut) return false;
         // Every step of the flash funnels through here, so one check covers all of them.
         // Without it a link that dies mid-flash is only noticed at the next ACK checkpoint
         // — up to 255 chunks later — or at a step timeout 15 s on, and the failure reads
@@ -395,12 +445,14 @@ class FwUpdater {
         let tryCount = 0;
         //this.logMessage(`Sending ID:${this.leadingIdNum+id}`, 'SENT');
         do{
+            if (this.bootEntryTimedOut || (gen !== null && gen !== this._attemptGen)) return false;
             const fullId = `${this.leadingIdNum}${id}`.toUpperCase();
             const waitForChunk = this.strictChunkEcho && /^51[CDE][0-9A-F]{4}$/i.test(id);
             const pending = waitForChunk ? { id: fullId, confirmed: false } : null;
             if (pending) this.chunkEchoPending = pending;
             try {
             sent = await this.canbus.sendRawFrame(this.leadingIdNum+id,data);
+            if (gen !== null && gen !== this._attemptGen) return false;
             if (sent && pending) {
                 const deadline = Date.now() + this.chunkEchoTimeoutMs;
                 while (!pending.confirmed) {
@@ -429,40 +481,129 @@ class FwUpdater {
         }
         return sent;
     }
-    async emitProgress() {
+    async emitProgress(gen) {
         do{
             try {
                 await delay(1000);
+                if (gen !== this._attemptGen) return;
                 if(this.ws)
-                    this.ws.send(`FW_UPDATE_PROGRESS:${this.overallProgress()}`);
+                    await this.ws.send(`FW_UPDATE_PROGRESS:${this.overallProgress()}`);
                 else
                     console.log(this.overallProgress())
             }
             catch( e ) {
                 //this.logMessage(e, 'ERROR',false);
             }
-        }while(!this.end);
+        }while(gen === this._attemptGen && !this.end);
     }
-    async announceHostReady() {
+    async announceHostReady(gen) {
         this.logMessage('Step 1: Announcing host readiness...', 'INFO');
         do{
-            await this.sendRawFrameWithRetry("5FF3005","00",0);
+            if (gen !== this._attemptGen) return;
+            await this.sendRawFrameWithRetry("5FF3005","00",0, false, gen);
+            if (gen !== this._attemptGen) return;
             await delay(60);
+            if (gen !== this._attemptGen) return;
             // Also stop on a dead link, so this loop cannot keep writing frames into a
             // handle that step 2 already gave up on.
-        }while(!this.controllerReady && !this.end && this.canbus.isConnected());
+        }while(gen === this._attemptGen && !this.controllerReady && !this.end && !this.bootEntryTimedOut && this.canbus.isConnected());
     }
-    async checkForControllerReady(){
+    async requestControllerBootEntry(attempt, gen) {
+        if (!this.addressedBootEntry) return;
+        const attemptStartedAt = Date.now();
+        let lastRequest = null;
+        let nonStationaryAtFirstRequest = null;
+        const showManual = () => {
+            this.readyDeadline = Math.max(this.readyDeadline, Date.now() + 15000);
+            if (!this.manualEntryShown) {
+                this.manualEntryShown = true;
+                this.logMessage('Motor did not enter the bootloader by itself - switch the bike off and on now (manual entry)', 'WARN');
+            }
+        };
+        while (gen === this._attemptGen && !this.controllerReady && !this.end && !this.bootEntryAborted && this.canbus.isConnected()) {
+            const freshStatus = this.motorStatusAt !== null && Date.now() - this.motorStatusAt <= 300;
+            const stationary = freshStatus && this.stationaryCount >= 3 &&
+                this.motorStatusAt - this.stationarySince >= 600;
+            if (lastRequest === null && (this.bootEntryAttempts >= 3 || this.manualEntryShown ||
+                Date.now() - attemptStartedAt >= MOTOR_STATUS_WAIT_MS)) {
+                showManual();
+                return;
+            }
+            if (lastRequest !== null && this.nonStationaryCount !== nonStationaryAtFirstRequest) {
+                showManual();
+                return;
+            }
+            if (stationary && this.bootEntryAttempts < 3 &&
+                (lastRequest === null || Date.now() - lastRequest >= 200)) {
+                if (this.bootEntryAttempts === 0) this.logMessage('requesting the motor to enter its bootloader', 'INFO');
+                // 0x05103005: source 5, target 2, operation 0 as in 0x05104001.
+                // HMI sessions never send this; the motor rule ignores broadcast and target 3.
+                lastRequest = Date.now();
+                this.lastBootEntrySentAt = lastRequest;
+                nonStationaryAtFirstRequest = this.nonStationaryCount;
+                this.bootEntryAttempts++;
+                // Receipt times cannot authenticate generation times or the sender: buffered
+                // samples, a spoofed 0x02F83201, and a speed sensor fault remain residual risks.
+                // Pedalling can also begin within 300 ms. The motor checks its own state in
+                // TASK-EVD-MOTOR-3005-STANDSTILL-GUARD-001 before resetting.
+                try {
+                    const send = this.sendRawFrameWithRetry('5103005', '00', 0, false, gen);
+                    send.catch(e => this.logMessage(`Motor boot entry send failed: ${e.message || e}`, 'ERROR'));
+                    const completed = await boundedWait(send, MOTOR_ENTRY_SEND_TIMEOUT_MS);
+                    if (gen !== this._attemptGen && (completed || !attempt.draining)) return;
+                    if (!completed) {
+                        this.logMessage(MOTOR_ENTRY_TIMEOUT_ERROR, 'ERROR');
+                        this.end = true;
+                        this.bootEntryAborted = true;
+                        this.bootEntryTimedOut = true;
+                        attempt.timedOut = true;
+                        attempt.fence = (async () => {
+                            let resetResult;
+                            try {
+                                await boundedWait(Promise.resolve().then(() => this.canbus.emergencyResetAdapter())
+                                    .then(result => { resetResult = result; }), 1500);
+                            } catch { /* report failure below */ }
+                            this.logMessage(resetResult?.ok
+                                ? 'USB reset sent to the adapter. Unplug and re-plug it before the next attempt.'
+                                : 'Adapter reset failed - UNPLUG IT NOW', 'ERROR');
+                            try {
+                                await boundedWait(Promise.resolve().then(() => this.canbus.close()), 7000);
+                            } catch { /* reset outcome was already reported */ }
+                        })();
+                        attempt.signalTimeout();
+                        return;
+                    }
+                    this.lastBootEntrySentAt = Date.now();
+                } catch (e) {
+                    if (gen !== this._attemptGen) return;
+                    this.bootEntryAborted = true;
+                    showManual();
+                    return;
+                }
+            }
+            if (lastRequest !== null && Date.now() - lastRequest >= 4000) {
+                showManual();
+                return;
+            }
+            await delay(50);
+            if (gen !== this._attemptGen) return;
+        }
+    }
+    async checkForControllerReady(gen){
         this.logMessage('Step 2:Waiting for controler ready state...', 'INFO');
+        if (this.addressedBootEntry) this.readyDeadline = Math.max(this.readyDeadline || 0, this.startTime + this.timeout);
         this.first3bytes = [this.firmwareBuffer[0].toString(16).padStart(2, '0'),this.firmwareBuffer[1].toString(16).padStart(2, '0'),this.deviceId.toString().padStart(2,'0'),this.firmwareBuffer[3].toString(16).padStart(2, '0')]
         do{
-            await this.sendRawFrameWithRetry(this.readyIdSent,this.first3bytes.join(''));
+            if (gen !== this._attemptGen || this.bootEntryTimedOut || this.end) return;
+            await this.sendRawFrameWithRetry(this.readyIdSent,this.first3bytes.join(''), 3, false, gen);
+            if (gen !== this._attemptGen) return;
             await delay(60);
+            if (gen !== this._attemptGen) return;
             // if (Date.now() - this.startTime > (this.timeout-5000) && this.readyIdSent == '5114000') {
             //     this.logMessage('Not responding for this method, trying the old way....', 'INFO');
             //     this.setupForOldMotor();
             // }
-            if (Date.now() - this.startTime > this.timeout) {
+            if (this.addressedBootEntry ? Date.now() > this.readyDeadline : Date.now() - this.startTime > this.timeout) {
                 // Reworded deliberately: the pre-flight only checks the USB adapter, so a
                 // powered-down bike still reaches this point. Say what to look at.
                 throw 'Step 2: the controller never announced it was ready. Is the bike switched on and the CAN harness connected?'
@@ -913,7 +1054,8 @@ class FwUpdater {
         const alive = await this.canbus.checkAlive({ force: true });
         return alive.ok ? { ok: true } : { ok: false, reason: alive.reason || 'the adapter did not respond' };
     }
-    async runUpdateAttempt(fileBuffer,mode) {
+    async runUpdateAttempt(fileBuffer,mode,attempt) {
+        const gen = ++this._attemptGen;
         this.init();
         if(mode == "HMI")
             this.setupForHMI()
@@ -932,10 +1074,34 @@ class FwUpdater {
         // is meant to run concurrently with checkForControllerReady. Keep the promises so
         // their rejections are handled instead of becoming unhandled, and so they can be
         // drained in finally rather than writing into a torn-down handle afterwards.
-        this.progressLoop = this.emitProgress().catch((e) => this.logMessage(`Progress reporting stopped: ${e.message || e}`, 'ERROR', false));
-        this.hostReadyLoop = this.announceHostReady().catch((e) => this.logMessage(`Host-ready announce stopped: ${e.message || e}`, 'ERROR'));
+        this.progressLoop = this.emitProgress(gen).catch((e) => this.logMessage(`Progress reporting stopped: ${e.message || e}`, 'ERROR', false));
+        this.hostReadyLoop = this.announceHostReady(gen).catch((e) => this.logMessage(`Host-ready announce stopped: ${e.message || e}`, 'ERROR'));
+        this.bootEntryLoop = this.requestControllerBootEntry(attempt, gen).catch((e) => this.logMessage(`Motor boot entry stopped: ${e.message || e}`, 'ERROR'));
+        const readinessProbe = this.checkForControllerReady(gen).catch(error => {
+            if (attempt.timedOut) this.logMessage(`Secondary readiness error after boot entry timeout: ${error?.message || error}`, 'ERROR');
+            throw error;
+        });
+        let attemptError;
+        let attemptFailed = false;
         try {
-            await this.checkForControllerReady();
+            await Promise.race([readinessProbe, attempt.timeout.then(() => {
+                const error = new Error(MOTOR_ENTRY_TIMEOUT_ERROR);
+                error.bootEntryTimeout = true;
+                throw error;
+            })]);
+            if (this.addressedBootEntry) {
+                if (!await boundedWait(this.bootEntryLoop, MOTOR_ENTRY_DRAIN_TIMEOUT_MS)) {
+                    throw new Error('Motor boot entry loop did not stop');
+                }
+                if (this.bootEntryTimedOut) {
+                    const error = new Error(MOTOR_ENTRY_TIMEOUT_ERROR);
+                    error.bootEntryTimeout = true;
+                    throw error;
+                }
+                const remaining = this.lastBootEntrySentAt === null ? 0 :
+                    MOTOR_ENTRY_SEND_TIMEOUT_MS - (Date.now() - this.lastBootEntrySentAt);
+                if (remaining > 0) await delay(remaining);
+            }
             if (this.strictChunkEcho && this.controllerFrames > 0 && this.NUM_CHUNKS > 0x3005) {
                 this.logMessage(`The motor controller is talking on the bus (${this.controllerFrames} frames so far). `
                     + 'eVistDrive controller firmware that restarts on an addressed 0x3005 will reset at HMI chunk '
@@ -961,13 +1127,29 @@ class FwUpdater {
                 await this.announceFirmwareUpgradeEnd();
             else
                 await this.announceFirmwareUpgradeEndOld();
+        } catch (error) {
+            attemptError = error;
+            attemptFailed = true;
+            if (attempt.timedOut && !error?.bootEntryTimeout) this.logMessage(`Secondary error after boot entry timeout: ${error?.message || error}`, 'ERROR');
         } finally {
+            attempt.draining = true;
+            if (this._attemptGen === gen) this._attemptGen++;
             this.end = true;
-            // Drain the concurrent loops before this attempt is considered over, so
-            // neither can still be sending frames or progress after we move on.
-            try { await this.hostReadyLoop; } catch { /* already reported by its own catch */ }
-            try { await this.progressLoop; } catch { /* already reported by its own catch */ }
+            if (attempt.fence) await attempt.fence;
+            // Bound every drain even if the entry timeout happens while draining.
+            try { await boundedWait(this.hostReadyLoop, MOTOR_ENTRY_DRAIN_TIMEOUT_MS); } catch { /* already reported */ }
+            try { await boundedWait(this.bootEntryLoop, MOTOR_ENTRY_DRAIN_TIMEOUT_MS); } catch { /* already reported */ }
+            try { await boundedWait(this.progressLoop, MOTOR_ENTRY_DRAIN_TIMEOUT_MS); } catch { /* already reported */ }
+            try { await boundedWait(readinessProbe, MOTOR_ENTRY_DRAIN_TIMEOUT_MS); } catch { /* reported by readinessProbe */ }
+            if (attempt.fence) await attempt.fence;
+            attempt.draining = false;
         }
+        if (attempt.timedOut) {
+            const error = new Error(MOTOR_ENTRY_TIMEOUT_ERROR);
+            error.bootEntryTimeout = true;
+            throw error;
+        }
+        if (attemptFailed) throw attemptError;
     }
 
     raisePriority() {
@@ -1006,6 +1188,8 @@ class FwUpdater {
 
     async startUpdateProcedure(fileBuffer,mode="CONTROLER") {
         const startTime = performance.now();
+        this.bootEntryAttempts = 0;
+        this.manualEntryShown = false;
         this.logToFile = await setupLogger();
         const adapter = this.describeAdapter();
         if (adapter) this.logMessage(`Adapter: ${adapter}`, 'INFO');
@@ -1024,25 +1208,29 @@ class FwUpdater {
             }
             this.raisePriority();
             let succeeded = false;
+            let attemptsRun = 0;
             for (let attempt = 1; attempt <= this.maxUpdateAttempts; attempt++) {
+                attemptsRun = attempt;
+                const attemptState = { timedOut: false, fence: null };
+                attemptState.timeout = new Promise(resolve => { attemptState.signalTimeout = resolve; });
                 try {
                     if (attempt > 1)
                         this.logMessage(`Retrying whole update, attempt ${attempt}/${this.maxUpdateAttempts}...`, 'INFO');
-                    await this.runUpdateAttempt(fileBuffer, mode);
+                    await this.runUpdateAttempt(fileBuffer, mode, attemptState);
                     this.logMessage('Firmware update completed successfully!', 'INFO');
                     succeeded = true;
                     break;
                 } catch (error) {
                     failureReason = `${error?.message || error}`;
                     this.logMessage(error, 'ERROR');
-                    if (attempt >= this.maxUpdateAttempts) break;
+                    if (attemptState.timedOut || attempt >= this.maxUpdateAttempts) break;
                     // Let the device drop out of update mode before starting over.
                     this.end = true;   // stop the progress emitter and the frame handler
                     await delay(5000);
                 }
             }
             if (!succeeded) {
-                this.logMessage(`Firmware update failed after ${this.maxUpdateAttempts} attempt(s).`, 'ERROR');
+                this.logMessage(`Firmware update failed after ${attemptsRun} attempt(s).`, 'ERROR');
                 this.logMessage('Restart the display before trying again - it stays in this state '
                     + 'until it is restarted.', 'ERROR');
             }

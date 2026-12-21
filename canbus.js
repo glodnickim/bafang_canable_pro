@@ -1242,6 +1242,19 @@ class CanBusService extends EventEmitter {
         return { ok: false, reason: probe.error };
     }
 
+    async emergencyResetAdapter() {
+        const usb = this.canDevice?.gs_usb;
+        this.isStarted = false;
+        this.emit('can_status', false, 'adapter reset after a stuck write');
+        if (!usb) return { attempted: false, ok: false, error: 'USB device unavailable' };
+        try {
+            await usb.reset();
+            return { attempted: true, ok: true, error: null };
+        } catch (error) {
+            return { attempted: true, ok: false, error: error.message || String(error) };
+        }
+    }
+
     async close() {
         // If _handleCanError is already releasing the handle, let it finish first. Two
         // teardowns overlapping on the same device is what left the adapter unable to
@@ -1253,13 +1266,13 @@ class CanBusService extends EventEmitter {
             console.log('[CanBusService] No CAN device instance to close.');
             this.isStarted = false; // Ensure state is consistent
             // this.emit('can_status', false, 'CAN device was not initialized.'); // Avoid if not needed
-            return;
+            return false;
         }
         if (!this.isStarted && !this.canDevice.gs_usb) { // Check if gs_usb object exists (meaning open was attempted)
             console.log('[CanBusService] CAN device already stopped or never fully started.');
             this.isStarted = false;
             // this.emit('can_status', false, 'CAN device already stopped.'); // Avoid redundant emits
-            return;
+            return false;
         }
 
         console.log('[CanBusService] Stopping CAN device...');
@@ -1283,12 +1296,14 @@ class CanBusService extends EventEmitter {
             this.connectedDeviceName = null; // Clear the name on successful close
             console.log('[CanBusService] CAN device stopped.');
             this.emit('can_status', false, `CAN device disconnected (${previouslyConnectedDeviceName || 'Unknown Device'}).`);
+            return true;
         }
         catch (err) {
             console.error('[CanBusService] Error stopping CAN device:', err);
             this.isStarted = false; // Ensure state reflects stop attempt
             this.connectedDeviceName = null; // Clear name on error too
             this.emit('can_status', false, `Error stopping CAN device: ${err.message}`);
+            return false;
          }
     }
 }
