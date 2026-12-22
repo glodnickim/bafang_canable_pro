@@ -1496,6 +1496,7 @@ export async function saveToBike() {
         if (boostChanged && flash !== 'wait' && flash !== 'error') {
             await awaitBoostStored((left) => step(`Czekam na zapis Boost — zatrzymaj rower (${left} s)…`));
         }
+        if (boostChanged && boostDirty()) return fail('sterownik ma inne ustawienia Boost (mógł się zrestartować) — zapisz jeszcze raz');
         const boostPending = boostChanged && !model.boostSaved;
         if (flash === 'error') return fail('sterownik odrzucił zapis we flash — ustawienia działają do wyłączenia');
         // Persistence not confirmed within the wait (bike still riding): not a full confirmation.
@@ -1611,6 +1612,8 @@ export async function readModelFromBike() {
     const epoch = connectionEpoch;
     await discoverModel();
     if (model.caps && !model.caps.boost) { model.boost = P.boostDefaults(); model.boostBaseline = null; model.boostSaved = null; model.boostPending = false; }
+    // No answer or a controller without Boost: our earlier write cannot complete there.
+    if (!model.caps?.boost) model.boostPending = false;
     if (!model.caps?.model && !model.caps?.rider && !model.caps?.boost) {
         model.note = '';
         addLog('INFO', 'Model V3: sterownik go nie obsługuje, zostaje preset fabryczny na ekranie.');
@@ -1652,6 +1655,8 @@ export async function readModelFromBike() {
         try {
             const back = await clientFor().readBoost();
             if (epoch !== connectionEpoch || !state.isCanConnected) throw new Error('Połączenie zostało przerwane');
+            // Other values than the ones we wrote: restarted or another controller, nothing is pending.
+            if (model.boostBaseline && !boostEqual(boostFields(back), model.boostBaseline)) model.boostPending = false;
             model.boost = boostFields(back);
             model.boostBaseline = boostFields(back);
             model.boostSaved = back.saved;
@@ -1762,7 +1767,17 @@ export async function awaitBoostStored(onTick = () => {}) {
         onTick(SAVE_FLASH_WAIT_S - s);
         await sleep(1000);
         if (epoch !== connectionEpoch || !state.isCanConnected) return false;
-        try { model.boostSaved = (await clientFor().readBoost()).saved; } catch (error) { addLog('ERR', `Odczyt Boost: ${error.message}`); }
+        try {
+            const back = await clientFor().readBoost();
+            if (!boostEqual(boostFields(back), model.boostBaseline)) {
+                // Restarted before it stored them: what is on screen is an unsaved edit again.
+                model.boostBaseline = boostFields(back);
+                model.boostSaved = back.saved;
+                model.boostPending = false;
+                return false;
+            }
+            model.boostSaved = back.saved;
+        } catch (error) { addLog('ERR', `Odczyt Boost: ${error.message}`); }
     }
     if (model.boostSaved) model.boostPending = false;
     return !!model.boostSaved;

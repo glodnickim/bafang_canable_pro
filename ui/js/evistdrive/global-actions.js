@@ -222,7 +222,9 @@ async function performSave(mode) {
         }
         if (!boostStored || held.length) {
             markUnsavedInRam();
-            const boostNote = boostStored ? '' : ' Boost: przyjęty, jeszcze nie zapisany na stałe — sterownik zapisze na postoju.';
+            const boostNote = boostStored ? '' : v3ModelScope().boostDirty
+                ? ' Boost: sterownik ma inne wartości (mógł się zrestartować) — zapisz jeszcze raz.'
+                : ' Boost: przyjęty, jeszcze nie zapisany na stałe — sterownik zapisze na postoju.';
             addLog('ERR', `Not everything is saved.${boostNote}${heldNote} The other settings that were sent were accepted by the controller.`);
             return;
         }

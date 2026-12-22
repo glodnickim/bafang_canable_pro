@@ -177,6 +177,21 @@ function check(name, ok) { console.log(`  ${ok ? 'PASS' : 'FAIL'} ${name}`); if 
  storedAfter=0; await panel.readModelFromBike(); logs.length=0; await actions.performSave('permanent');
  check('read after reconnect says stored: pending cleared', !m.boostPending && claimed());
 
+ // ---- review R3: the controller restarts or is swapped while our write is pending ----
+ const restartAfterWrite=(goodReads)=>{ let left=goodReads; const old={...stored}; const write=global.__safety.client.writeBoost; global.__safety.client.writeBoost=async(v)=>{const r=await write(v); global.__safety.client.readBoost=async()=>{trace.push('readBoost'); return left-->0 ? {...stored,saved:false} : {...old,saved:true};}; return {...r,saved:false};}; };
+ const boostClient={readBoost:global.__safety.client.readBoost, writeBoost:global.__safety.client.writeBoost};
+ for(const [path,goodReads] of [['global',0],['panel',0],['panel',1],['panel',3]]){
+  await start(); const want=m.boost.strength===25?26:25; m.boost.strength=want; restartAfterWrite(goodReads);
+  if(path==='global') await actions.performSave('permanent'); else await panel.saveToBike();
+  const text=path==='global'?logs.map(x=>x[1]).join('|'):m.saveResult.text;
+  check(`${path}, ${goodReads} good reads: restart before the store is not called permanent, edit kept`, !claimed() && !/^Zapisano na stałe/.test(text) && /zapisz jeszcze raz|różni się/.test(text) && m.boost.strength===want && panel.pendingChanges().length>0 && !m.boostPending);
+  Object.assign(global.__safety.client,boostClient);
+ }
+ await start(); m.boostPending=true; stored={...stored,strength:stored.strength===10?11:10}; storedAfter=1000; await panel.readModelFromBike();
+ check('read shows other values: nothing pending', !m.boostPending);
+ m.boostPending=true; const capsBefore=caps; caps=null; await panel.readModelFromBike(); caps=capsBefore;
+ check('controller without capabilities: nothing pending', !m.boostPending);
+
  // ---- the link drops at every single call of both save paths ----
  global.__safety.state.ebicsReceivedBanks=[true]; global.__safety.state.tuningSynced=true; global.__safety.state.lastTuning={};
  global.__safety.state.lastBanks=[{active_bank:0,levels:[{minimum_pedal_load_kg:4,riding_minimum_pedal_load_kg:3}]}];
