@@ -930,16 +930,16 @@ export function endModelSave() {
 }
 const editedSince = (save, part) => !!save && model.revision[part] !== save.revision[part];
 const connectionLost = (epoch) => epoch !== connectionEpoch || !state.isCanConnected;
-// Without a baseline (never read from the bike) an edit cannot be proven to be on the bike.
+// Without a baseline (never read from the bike) the screen at the start of the save is the reference.
 const PARTS = Object.freeze({
-    levels: ['poziomy', () => !model.baseline || !P.levelsEqual(model.levels, model.baseline)],
-    rider: ['rowerzysta', () => !model.riderBaseline || riderDirty()],
+    levels: ['poziomy', (save) => !P.levelsEqual(model.levels, model.baseline ?? save.values.levels)],
+    rider: ['rowerzysta', (save) => !P.ridersEqual(model.rider, model.riderBaseline ?? save.values.rider)],
     boost: ['Boost', () => boostDirty()],
 });
 /** late: parts edited meanwhile that the bike does not have. lost: the connection changed. */
 export function saveOutcome(save) {
     return {
-        late: Object.keys(PARTS).filter((part) => editedSince(save, part) && PARTS[part][1]()).map((part) => PARTS[part][0]),
+        late: Object.keys(PARTS).filter((part) => editedSince(save, part) && PARTS[part][1](save)).map((part) => PARTS[part][0]),
         lost: connectionLost(save.epoch),
         boostDiffers: !model.boostBaseline || !boostEqual(model.boostBaseline, save.values.boost),
     };

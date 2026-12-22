@@ -262,6 +262,13 @@ mod.registerHooks({
         if (globalSave) assert.doesNotMatch(text, /Accepted as permanent/); else assert.equal(m.saveResult.ok, false);
     }
 
+    // ... unless the control is back where it was when the save started.
+    await reset(); caps.model = caps.modelWritable = caps.rider = false;
+    m.baseline = m.riderBaseline = null; m.readOk.levels = m.readOk.rider = false; panel.renderPanel(); move(25);
+    hooks.writeBoost = () => { const was = m.levels[0].assist; m.revision.levels++; assert.equal(m.levels[0].assist, was); };
+    await panel.saveToBike();
+    assert.doesNotMatch(m.saveResult.text, /nie została wysłana/);
+
     // A value the check refuses ends with the text, not with an exception.
     await reset(); move(25); m.rider.iqMinLow = 120; m.rider.iqMinHigh = 0;
     assert.equal(await panel.saveToBike(), false);
