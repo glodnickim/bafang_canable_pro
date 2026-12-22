@@ -11,6 +11,12 @@ const MOTOR_STATUS_WAIT_MS = 4000;
 const MOTOR_STATIONARY_MAX_GAP_MS = 500;
 const HMI_MOTOR_OBSERVATION_MS = 15000;
 const HMI_RESTART_WAIT_MS = 15000;
+// End of a display update. The bootloader decides within 1550 ms of a start; the motor
+// repeats 0x3202 every 100 ms and a sent frame is normally confirmed within a few ms.
+const NODE_LOST_MS = 500;
+const HOLD_TAIL_MS = 1000;
+const RELEASE_WAIT_MS = 120000;
+const RELEASE_AFTER_POWER_MS = 10000;
 const MOTOR_ENTRY_SEND_TIMEOUT_MS = 300;
 const MOTOR_ENTRY_DRAIN_TIMEOUT_MS = 500;
 const MOTOR_ENTRY_TIMEOUT_ERROR = 'The adapter did not confirm sending the motor bootloader request. Unplug the CANable adapter from USB, which discards anything it still holds, plug it in again, then retry. To enter manually, switch the bike off and on during step 1.';
@@ -111,6 +117,9 @@ class FwUpdater {
         this.hmiFrames = 0;              // frames from the display (node 3)
         this.addressedBootEntry = false;
         this.controllerLastSeenAt = null;
+        this.holdSentAt = null;          // oldest end-phase frame nobody has confirmed yet
+        this.holdBusLost = false;        // nobody confirmed for NODE_LOST_MS: the bike lost power
+        this.holdBusBackAt = null;
         this.leadingIdNum = "8"; // The leading number for the ID, e.g., 8 for 82F83200
         this.chunksACKObject = {}; // Object to track ACKs for each 
         this.chunksACKObjectplus1 = {}; //
@@ -232,6 +241,11 @@ class FwUpdater {
             if (queued) {
                 queued.echo = true;
                 if (queued.usbDone) this.hmiPendingEchoes.delete(id);
+            }
+            if (this.holdSentAt !== null && id === `${this.leadingIdNum}5FF3005`) {
+                if (performance.now() - this.holdSentAt > NODE_LOST_MS) this.holdBusLost = true;
+                if (this.holdBusLost && this.holdBusBackAt === null) this.holdBusBackAt = performance.now();
+                this.holdSentAt = null;
             }
             if (this.echoWaiter) this.echoWaiter();
         };
@@ -993,11 +1007,14 @@ class FwUpdater {
             // Do not reproduce BESST's repeated 4000 requests to enter the updater.
             const elapsed = this.finalAckAt === null ? 0 : performance.now() - this.finalAckAt;
             await delay(Math.max(0, 200 - elapsed));
-            await this.sendRawFrameWithRetry('5FF3005', '01');
-            const until = performance.now() + this.upgradeEndHoldMs;
-            while (performance.now() < until) {
-                await this.sendRawFrameWithRetry('5FF3005', '00');
-                await delay(this.upgradeEndKeepaliveMs);
+            try {
+                await this.sendRawFrameWithRetry('5FF3005', '01');
+                this.logMessage(`Do not switch the bike off yet: ${Math.round(this.upgradeEndHoldMs / 1000)} s left until the update is finished.`, 'INFO');
+                await this.holdHmiUpdateEnd();
+            } catch (error) {
+                // The image was accepted before this phase; a lost adapter does not undo that.
+                this.logMessage(`The display accepted the firmware, but the connection to the adapter was lost at the end: ${error?.message || error}. Leave the adapter unplugged and switch the bike off and on.`, 'WARN');
+                return;
             }
             await this.checkMotorAfterHmiUpdate();
             this.logMessage('HMI accepted the firmware. Session finished; power-cycle the display if it has not started. Automatic startup has not been verified.', 'INFO');
@@ -1031,6 +1048,61 @@ class FwUpdater {
         }
         await this.sendRawFrameWithRetry("5FF3005","01");
         await delay(500);
+    }
+    // M820 bootloader CRBE03.0 (0x08001778, 0x0800163e, 0x08001724): a motor that starts
+    // while xxFF3005#00 is on the bus stays in update mode, after 1550 ms forgets that it has
+    // a valid application, and then never starts it - only pulling the battery helps.
+    // #01 within that time lets it start, and the adapter releases dozens of old #00 frames
+    // at the next power-on. So as soon as the bike loses power or the motor restarts, only
+    // #01 is sent. Power loss is read from missing transmit confirmations, because a factory
+    // motor is already silent here: it stops sending while it hears #00.
+    async holdHmiUpdateEnd() {
+        const now = () => performance.now();
+        const until = now() + this.upgradeEndHoldMs;
+        const motorQuiet = () => Date.now() - this.controllerLastSeenAt > NODE_LOST_MS;
+        const motorSending = this.controllerFrames > 0 && !motorQuiet();
+        // The last second is always #01: a motor started just before the end must not stay held,
+        // and a factory motor may not have sent a single frame since this session began.
+        const end = until + HOLD_TAIL_MS;
+        let write = null;
+        let lost = null; // what was seen when the power or the motor went away
+        for (;;) {
+            if (this.holdSentAt !== null && now() - this.holdSentAt > NODE_LOST_MS) this.holdBusLost = true;
+            if (!lost && (this.holdBusLost || (motorSending && motorQuiet()))) {
+                lost = { motorFrames: this.controllerFrames, hmiFrames: this.hmiFrames, giveUpAt: now() + RELEASE_WAIT_MS, told: false };
+            }
+            if (lost && this.holdBusLost && !lost.told) {
+                lost.told = true;
+                this.logMessage('The bike lost power during the end of the update. If it is off, switch it on now; the motor will be told to start.', 'INFO');
+            }
+            if (lost) {
+                const motorBack = this.controllerFrames !== lost.motorFrames;
+                const hmiBack = this.hmiFrames !== lost.hmiFrames;
+                if (motorBack && !this.holdBusLost) { lost = null; continue; } // only the motor was away
+                if (motorBack && (hmiBack || now() >= until)) return;
+                if (this.holdBusBackAt !== null && now() - this.holdBusBackAt >= RELEASE_AFTER_POWER_MS && now() >= until) return;
+                if (this.holdBusBackAt === null && now() >= lost.giveUpAt) {
+                    if (this.holdBusLost)
+                        this.logMessage('The bike has been off for 2 minutes, so the update is closed here. Unplug the CANable adapter from USB before you switch the bike on.', 'WARN');
+                    return;
+                }
+            } else if (now() >= end) return;
+            // A full adapter blocks the write until the power is back; never queue behind it.
+            if (!write) {
+                if (this.holdSentAt === null) this.holdSentAt = now();
+                const started = { done: false, error: null };
+                // retries 0: a refused frame on a bus without power is expected here.
+                this.sendRawFrameWithRetry('5FF3005', lost || now() >= until ? '01' : '00', 0)
+                    .catch(error => { started.error = error || new Error('CAN send failed'); })
+                    .finally(() => { started.done = true; });
+                write = started;
+            }
+            await delay(this.upgradeEndKeepaliveMs);
+            if (write.done) {
+                if (write.error) throw write.error;
+                write = null;
+            }
+        }
     }
     logHmiChunkNote() {
         if (this.strictChunkEcho && this.controllerFrames > 0 && this.NUM_CHUNKS > 0x3005) {

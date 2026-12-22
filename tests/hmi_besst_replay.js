@@ -52,9 +52,12 @@ async function main() {
         assert.equal(end[0].id, fixture.endCommand.id);
         assert.equal(end[0].data, '01');
         assert.ok(end[0].at - ackAt >= 200);
-        assert.ok(end.slice(1).every(x => x.id === '85ff3005' && x.data === '00'));
+        assert.ok(end.every(x => x.id === '85ff3005'));
+        assert.ok(end.slice(1).filter(x => x.at < end[0].at + 34000).every(x => x.data === '00'));
         assert.ok(now - end[0].at >= 34000);
-        assert.equal(end.filter(x => x.data === '01').length, 1);
+        // Added to the captured sequence: one second of #01 so no motor is left held.
+        assert.ok(end.filter(x => x.at > end[0].at + 34100).length > 10);
+        assert.ok(end.filter(x => x.at > end[0].at + 34100).every(x => x.data === '01'));
 
         updater.lastChunkConfirmed = true;
         updater.lastChunkAckDlc = 4;

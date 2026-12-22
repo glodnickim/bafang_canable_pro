@@ -6,6 +6,12 @@
  - Canable with STM32F072 or STM32G431 processor and candlelight firmware ([Ebay](https://www.ebay.com/itm/156316405598),[Aliexpress](https://pl.aliexpress.com/item/1005006029234562.html))
  - 5 pin Cable with male and famale plugs ([Ebay](https://www.ebay.com/itm/197421023105),[Aliexpress](https://pl.aliexpress.com/item/1005005307670708.html))
 
+## v1.0.39
+
+- Po wgraniu wyświetlacza silnik nie powinien już milczeć do odłączenia baterii. Gdy rower straci zasilanie w końcówce wgrywania, CANable przestaje trzymać bootloader silnika i pozwala mu się uruchomić.
+- Na końcu wgrywania program prosi, żeby jeszcze nie wyłączać roweru (ok. 35 s).
+- Odłączenie adaptera już po przyjęciu pliku nie jest zgłaszane jako nieudane wgranie.
+
 ## v1.0.36
 
 - Wgrywanie firmware silnika: CANable sam przełącza silnik w tryb wgrywania. Robi to tylko wtedy, gdy przez co najmniej 0,6 s widzi postój: prędkość 0 i prąd poniżej 1 A. Gdy silnik jedzie, jest obciążony albo nie odpowiada, CANable prosi o ręczne wyłączenie i włączenie zasilania, jak dotąd. Przed przełączeniem nie pedałuj.
