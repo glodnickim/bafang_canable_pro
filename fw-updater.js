@@ -264,7 +264,7 @@ class FwUpdater {
             this.logMessage(`RX ${idHex} DLC:${dlc} Data:${dataHex}`, 'RX', false);
             const efid = rawFrame.can_id & 0x1FFFFFFF;
             const source = (efid >>> 24) & 0x1F;
-            if (source === 3) this.hmiFrames++;
+            if (source === 3 && dlc > 0) this.hmiFrames++;
             if (source !== 2 && source !== 5) this.otherNodeFrames++;
             if (source === 2) {
                 this.controllerFrames++;
@@ -1032,6 +1032,13 @@ class FwUpdater {
         await this.sendRawFrameWithRetry("5FF3005","01");
         await delay(500);
     }
+    logHmiChunkNote() {
+        if (this.strictChunkEcho && this.controllerFrames > 0 && this.NUM_CHUNKS > 0x3005) {
+            this.logMessage('Note: eVistDrive motor firmware older than 0.668 restarted on this chunk '
+                + `(0x3005, ~${Math.round(0x3005 / this.NUM_CHUNKS * 100)}%) and cut the display supply. `
+                + 'Other motor firmware is not known to do this.', 'INFO');
+        }
+    }
     async checkMotorAfterHmiUpdate() {
         if (!this.controllerFrames || this.controllerLastSeenAt === null) return;
         const hmiFrames = this.hmiFrames;
@@ -1043,7 +1050,7 @@ class FwUpdater {
         const motorFrames = this.controllerFrames;
         await delay(HMI_MOTOR_OBSERVATION_MS);
         if (this.canbus.isConnected() && this.controllerFrames === motorFrames) {
-            this.logMessage('The display is updated. If the motor does not respond (no assist, no data on the display), switch the bike off and on. If that does not help, disconnect the battery for 10 s.', 'INFO');
+            this.logMessage('After the display update the display is sending again, but the motor has not sent anything for 15 s. If the bike has no assist, switch it off and on; if that does not help, disconnect the battery for 10 s.', 'INFO');
         }
     }
     async announceFirmwareUpgradeEndOld() {
@@ -1124,12 +1131,7 @@ class FwUpdater {
                     MOTOR_ENTRY_SEND_TIMEOUT_MS - (Date.now() - this.lastBootEntrySentAt);
                 if (remaining > 0) await delay(remaining);
             }
-            if (this.strictChunkEcho && this.controllerFrames > 0 && this.NUM_CHUNKS > 0x3005) {
-                this.logMessage(`The motor controller is talking on the bus (${this.controllerFrames} frames so far). `
-                    + 'Only eVistDrive controller firmware older than 0.668 restarts at HMI chunk '
-                    + `0x3005 (~${Math.round(0x3005 / this.NUM_CHUNKS * 100)}%) and cuts the display supply; `
-                    + 'if the update stops there, update the motor first.', 'INFO');
-            }
+            this.logHmiChunkNote();
             await delay(20);
             if(this.readyIdSent.includes('4000')){
                 await this.send6008Id();
