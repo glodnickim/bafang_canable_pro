@@ -33,6 +33,7 @@ import {
 } from './legacy-params.js';
 import {
     readModelFromBike, restoreModelFromRead, v3ModelScope, v3Saving, writeAllLevels, writeRider, writeBoost, awaitBoostStored, persistModel,
+    beginBoostSave, endBoostSave, boostSaveOutcome,
 } from './v3-model-panel.js';
 import { restoreTuningFromRead } from './dynamics.js';
 import { writeSocFullThreshold, pendingSocFullVolts } from './limits.js';
@@ -160,6 +161,10 @@ async function performSave(mode) {
     const held = scope.model.held || []; // changed on screen, cannot be written now
     const heldNote = held.length ? ` NOT sent, still unsaved: ${held.join(', ')} — read from the bike again before changing them.` : '';
     try {
+        // Boost as it is when Send is pressed; its fields stay locked until this save has ended.
+        const boostNow = v3ModelScope();
+        const boostInSave = mode === 'permanent' && boostNow.boostWritable && (boostNow.boostDirty || boostNow.boostUnstored);
+        const boostSave = beginBoostSave(boostInSave);
         if (mode === 'permanent') {
             if (scope.legacyChanges.length) {
                 const legacy = await writeLegacyBlocks();
@@ -211,20 +216,22 @@ async function performSave(mode) {
         }
         // Boost last, so that its failure cannot stop anything else from being stored.
         let boostStored = true;
-        if (scope.model.boostWritable && (scope.model.boostDirty || scope.model.boostUnstored)) {
-            const mustWrite = scope.model.boostDirty || !scope.model.boostPending;
-            if (mustWrite && !(await writeBoost())) {
+        if (boostInSave) {
+            const mustWrite = boostNow.boostDirty || !boostNow.boostPending;
+            if (mustWrite && !(await writeBoost(boostSave.values))) {
                 markUnsavedInRam();
                 addLog('ERR', `The Boost settings were not written or not confirmed; they stay on screen. Everything else that was sent was accepted as permanent.${heldNote}`);
                 return;
             }
             boostStored = await awaitBoostStored();
         }
-        if (!boostStored || held.length) {
+        const outcome = boostInSave ? boostSaveOutcome(boostSave) : { differs: false, late: false };
+        if (!boostStored || outcome.late || held.length) {
             markUnsavedInRam();
-            const boostNote = boostStored ? '' : v3ModelScope().boostDirty
+            const boostNote = (boostStored ? '' : outcome.differs
                 ? ' Boost: sterownik ma inne wartości (mógł się zrestartować) — zapisz jeszcze raz.'
-                : ' Boost: przyjęty, jeszcze nie zapisany na stałe — sterownik zapisze na postoju.';
+                : ' Boost: przyjęty, jeszcze nie zapisany na stałe — sterownik zapisze na postoju.')
+                + (outcome.late ? ' Zmiana Boost zrobiona w trakcie zapisu nie została wysłana — zapisz jeszcze raz.' : '');
             addLog('ERR', `Not everything is saved.${boostNote}${heldNote} The other settings that were sent were accepted by the controller.`);
             return;
         }
@@ -236,6 +243,7 @@ async function performSave(mode) {
         if (reached.length) markUnsavedInRam();
         addLog('ERR', `The save was interrupted: ${error.message}. ${leftBehind(stored, uncertain, reached)} Read from the bike before trying again.`);
     } finally {
+        endBoostSave();
         state.bikeBusy = null;
         buttons.forEach((button) => { button.disabled = false; });
     }
