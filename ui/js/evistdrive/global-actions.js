@@ -32,7 +32,7 @@ import {
     syncAllCompatibilityData, writeLegacyBlocks, pendingLegacyChanges, restoreLegacyDraft, LONG_WRITE_GAP_MS,
 } from './legacy-params.js';
 import {
-    readModelFromBike, restoreModelFromRead, v3ModelScope, v3Saving, writeAllLevels, writeRider, writeBoost, persistModel,
+    readModelFromBike, restoreModelFromRead, v3ModelScope, v3Saving, writeAllLevels, writeRider, writeBoost, awaitBoostStored, persistModel,
 } from './v3-model-panel.js';
 import { restoreTuningFromRead } from './dynamics.js';
 import { writeSocFullThreshold, pendingSocFullVolts } from './limits.js';
@@ -157,6 +157,8 @@ async function performSave(mode) {
     const stored = [];
     const uncertain = [];
     const reached = []; // in controller RAM, gone at power-off
+    const held = scope.model.held || []; // changed on screen, cannot be written now
+    const heldNote = held.length ? ` NOT sent, still unsaved: ${held.join(', ')} — read from the bike again before changing them.` : '';
     try {
         if (mode === 'permanent') {
             if (scope.legacyChanges.length) {
@@ -186,7 +188,7 @@ async function performSave(mode) {
         if (mode === 'temporary') {
             markUnsavedInRam();
             addLog('SAVE_REQ', 'Sent for a test ride. These settings are active now and will be '
-                + 'gone when you switch the bike off — save permanently to keep them.');
+                + `gone when you switch the bike off — save permanently to keep them.${heldNote}`);
             return;
         }
         if (scope.model.writable || scope.model.riderWritable) {
@@ -208,9 +210,19 @@ async function performSave(mode) {
             return;
         }
         // Boost last, so that its failure cannot stop anything else from being stored.
-        if (scope.model.boostWritable && scope.model.boostDirty && !(await writeBoost())) {
+        let boostStored = true;
+        if (scope.model.boostWritable && (scope.model.boostDirty || scope.model.boostUnstored)) {
+            if (scope.model.boostDirty && !(await writeBoost())) {
+                markUnsavedInRam();
+                addLog('ERR', `The Boost settings were not written or not confirmed; they stay on screen. Everything else that was sent was accepted as permanent.${heldNote}`);
+                return;
+            }
+            boostStored = await awaitBoostStored();
+        }
+        if (!boostStored || held.length) {
             markUnsavedInRam();
-            addLog('ERR', 'The Boost settings were not written or not confirmed; they stay on screen. Everything else in this save was accepted as permanent.');
+            const boostNote = boostStored ? '' : ' Boost: przyjęty, jeszcze nie zapisany na stałe — sterownik zapisze na postoju.';
+            addLog('ERR', `Not everything is saved.${boostNote}${heldNote} The other settings that were sent were accepted by the controller.`);
             return;
         }
         unsavedInRam = false;
@@ -231,8 +243,10 @@ async function performSave(mode) {
 function describeScope(scope, mode) {
     const included = [];
     const skipped = [];
+    const held = scope.model.held || [];
+    held.forEach((name) => skipped.push(`${name} — changed on screen but cannot be written now (read from the bike again): NOT sent`));
     if (scope.model.writable) included.push('V3 modes (5 levels: mode, corrections, Max Power, Max Torque)');
-    else skipped.push('V3 modes — firmware does not report the V3 model, nothing is sent');
+    else if (!held.includes('V3 modes')) skipped.push('V3 modes — firmware does not report the V3 model, nothing is sent');
     if (scope.banks.length === 2) included.push('both profile banks (Walk Assist)');
     else if (scope.banks.length === 1) {
         included.push(`profile bank ${scope.banks[0] + 1} (Walk Assist)`);

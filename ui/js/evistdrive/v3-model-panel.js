@@ -956,7 +956,7 @@ function boostSection() {
         const effective = node('div', 'evd-v3-effective'); effective.id = 'evdV3BoostEffective';
         const warning = node('div', 'evd-v3-boost-warn'); warning.id = 'evdV3BoostWarning';
         item.append(current, effective, warning);
-        grid.append(item, check('evdV3BoostAuto', 'Autoboost w S+', 'autoSPlus', 'W trybie S+ sterownik włącza wzmocnienie sam, bez przycisku.'));
+        grid.append(item, check('evdV3BoostAuto', 'Autoboost w S+', 'autoSPlus', 'W S+ silnik sam dodaje mocy, gdy naciskasz wyraźnie mocniej niż zwykle. Sam uczy się rowerzysty, nic nie trzeba ustawiać.'));
     }
     const preview = node('div', 'evd-rider-item');
     const levelPick = select('evdV3BoostLevel', 'Podgląd dla poziomu', model.levels.map((l, i) => [String(i), `P${i + 1} (${P.MODES[l.mode].name})`]), String(model.boostLevel),
@@ -1491,11 +1491,7 @@ export async function saveToBike() {
         const what = changes.join(' · ');
         // The controller stores Boost by itself at standstill; b6 bit 0 says when it has.
         if (boostChanged && flash !== 'wait' && flash !== 'error') {
-            for (let s = 0; s < SAVE_FLASH_WAIT_S && !model.boostSaved; s++) {
-                step(`Czekam na zapis Boost — zatrzymaj rower (${SAVE_FLASH_WAIT_S - s} s)…`);
-                await sleep(1000);
-                try { model.boostSaved = (await clientFor().readBoost()).saved; } catch (error) { addLog('ERR', `Odczyt Boost: ${error.message}`); }
-            }
+            await awaitBoostStored((left) => step(`Czekam na zapis Boost — zatrzymaj rower (${left} s)…`));
         }
         const boostPending = boostChanged && !model.boostSaved;
         if (flash === 'error') return fail('sterownik odrzucił zapis we flash — ustawienia działają do wyłączenia');
@@ -1751,6 +1747,21 @@ export async function writeBoost() {
     return true;
 }
 
+/**
+ * The controller stores Boost by itself at standstill. Wait for b6 bit 0, up to the flash wait of
+ * the model; true only when this same connection reported it. Both save paths use it.
+ */
+export async function awaitBoostStored(onTick = () => {}) {
+    const epoch = connectionEpoch;
+    for (let s = 0; s < SAVE_FLASH_WAIT_S && !model.boostSaved; s++) {
+        onTick(SAVE_FLASH_WAIT_S - s);
+        await sleep(1000);
+        if (epoch !== connectionEpoch || !state.isCanConnected) return false;
+        try { model.boostSaved = (await clientFor().readBoost()).saved; } catch (error) { addLog('ERR', `Odczyt Boost: ${error.message}`); }
+    }
+    return !!model.boostSaved;
+}
+
 export async function persistModel() {
     if (!canPersist()) { addLog('ERR', 'Model V3: zapis trwały zablokowany — brak obsługi w firmware.'); return false; }
     const epoch = connectionEpoch;
@@ -1869,11 +1880,21 @@ export function loadModelFromBackup(v3) {
 }
 
 /** What the top bar's Save… may send for the model and the rider object. */
-export const v3ModelScope = () => ({
-    writable: v3ModelCanWrite() && !!model.readOk?.levels, dirty: v3ModelIsDirty() || !model.baseline,
-    riderWritable: v3RiderCanWrite() && !!model.readOk?.rider, riderDirty: riderDirty(),
-    boostWritable: v3BoostCanWrite() && !!model.readOk?.boost, boostDirty: boostDirty(),
-});
+export const v3ModelScope = () => {
+    const writable = v3ModelCanWrite() && !!model.readOk?.levels;
+    const riderWritable = v3RiderCanWrite() && !!model.readOk?.rider;
+    const boostWritable = v3BoostCanWrite() && !!model.readOk?.boost;
+    return {
+        writable, dirty: v3ModelIsDirty() || !model.baseline,
+        riderWritable, riderDirty: riderDirty(),
+        boostWritable, boostDirty: boostDirty(),
+        // Accepted earlier but not yet stored by the controller (b6 bit 0 = 0).
+        boostUnstored: !!model.boostBaseline && model.boostSaved === false,
+        // Edits of something read before that cannot be written now (reconnected, not read again).
+        held: [!writable && v3ModelIsDirty() && 'V3 modes', !riderWritable && !!model.riderBaseline && riderDirty() && 'V3 rider',
+            !boostWritable && boostDirty() && 'V3 Boost'].filter(Boolean),
+    };
+};
 
 // ---- preset file (same model, same file for people with a different bike) ---------------
 

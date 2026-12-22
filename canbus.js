@@ -1201,6 +1201,15 @@ class CanBusService extends EventEmitter {
 
     isConnected() { return this.isStarted; }
 
+    // Every open, close and failure goes through isStarted, so its changes number the connections.
+    // Whatever was learned about the controller (CAPS) is only good for the number it was read on.
+    get isStarted() { return this._isStarted === true; }
+
+    set isStarted(value) {
+        if (!!value !== this.isStarted) this.connectionGeneration = (this.connectionGeneration || 0) + 1;
+        this._isStarted = !!value;
+    }
+
     // How long recent traffic counts as proof of life before we bother the adapter.
     static LIVENESS_QUIET_MS = 4000;
 

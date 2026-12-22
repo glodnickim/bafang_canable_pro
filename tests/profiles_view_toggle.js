@@ -563,6 +563,24 @@ mod.registerHooks({
         globalThis.__evdSocketReady = false;
     }
 
+    // ---- "Prąd w Boost": what a number field can hand over ----
+    {
+        const M = panel._modelForTests;
+        M.caps = { boost: true }; M.boostBaseline = { ...M.boost }; M.boost = { ...M.boost, currentDeciamp: 120 };
+        panel.setProfilesView('advanced');
+        const field = () => byId('evdV3BoostCurrent');
+        // A browser gives '' for an empty field and for text it cannot parse ("15,95" in a dot locale);
+        // where it accepts the comma, .value already has a dot.
+        for (const [name, typed, want] of [['empty', '', 120], ['comma refused by the browser', '', 120], ['garbage', 'abc', 120],
+            ['15.95', '15.95', 160], ['0.5', '0.5', 10], ['99', '99', 160], ['negative', '-3', 10], ['12.34', '12.34', 123]]) {
+            M.boost.currentDeciamp = 120;
+            field().value = typed; field().dispatch('change');
+            check(`Boost current ${name} -> ${want}`, M.boost.currentDeciamp === want && field().value === String(want / 10) && P.validateBoost(M.boost).length === 0,
+                JSON.stringify([M.boost.currentDeciamp, field().value]));
+        }
+        check('Autoboost help says it learns from the rider', root.all((n) => /Sam uczy się rowerzysty/.test(n.getAttribute('data-help') || '')).length === 1);
+    }
+
     if (failures) { console.error(`profiles_view_toggle: ${failures} failure(s)`); process.exit(1); }
     console.log('profiles_view_toggle: all checks passed');
 })().catch((e) => { console.error(e); process.exit(1); });

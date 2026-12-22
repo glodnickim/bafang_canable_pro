@@ -74,11 +74,19 @@ function createV3ConfigTransport(canbus, {
     frameDelayMs = 20,       // between data frames; 10 frames stay well inside the 1000 ms staging timeout
 } = {}) {
     let lastCaps = null;
+    let capsConnection = null; // connection the last CAPS were read on
+    const connection = () => canbus.connectionGeneration ?? 0;
+    const capsNow = () => (capsConnection === connection() ? lastCaps : null);
     let chain = Promise.resolve();
     // One V3 transfer at a time: the firmware has one staging buffer and the RequestManager one
     // pending slot per command, so overlapping calls would steal each other's replies.
+    // A job belongs to the connection it was asked on: after a reconnect it sends nothing.
     const exclusive = (fn) => {
-        const run = chain.then(fn, fn);
+        const asked = connection();
+        const stale = () => (connection() === asked ? notConnected()
+            : { ok: false, error: 'połączenie CAN zostało przerwane: odczytaj ponownie' });
+        const job = () => stale() || fn(stale);
+        const run = chain.then(job, job);
         chain = run.catch(() => {});
         return run;
     };
@@ -104,6 +112,7 @@ function createV3ConfigTransport(canbus, {
     };
 
     async function readCapsNow() {
+        const asked = connection();
         const res = await withTimeout(requests.readParameter(canbus, rm(), TARGET, CMD_CAPS, null), readTimeoutMs);
         if (!res?.success || !res.responseData) {
             lastCaps = null;
@@ -111,42 +120,44 @@ function createV3ConfigTransport(canbus, {
         }
         const bytes = Uint8Array.from(res.responseData);
         lastCaps = capsBits(bytes);
+        capsConnection = asked;
         return { ok: true, hex: toHex(bytes) };
     }
 
+    // Never reads CAPS by itself after a reconnect: a write is refused until the tool has read them.
     async function ensureCaps() {
-        if (lastCaps === null) await readCapsNow();
-        return lastCaps;
+        if (capsNow() === null && (capsConnection === null || capsConnection === connection())) await readCapsNow();
+        return capsNow();
     }
 
     const refused = (text) => ({ ok: false, reason: REASON_CAPABILITY, index: 0, error: text });
 
     return {
-        get lastCaps() { return lastCaps; },
+        get lastCaps() { return capsNow(); },
 
-        caps() { return exclusive(() => notConnected() || readCapsNow()); },
+        caps() { return exclusive(() => readCapsNow()); },
 
         boostRead() {
             return exclusive(async () => {
-                const off = notConnected(); if (off) return off;
-                if (lastCaps === null || !(lastCaps & CAP_BOOST)) return refused('brak obsługi Boost w ostatnim CAPS');
+                if (capsNow() === null || !(capsNow() & CAP_BOOST)) return refused('brak obsługi Boost w ostatnim CAPS');
                 const res = await withTimeout(requests.readParameter(canbus, rm(), TARGET, CMD_BOOST, null), readTimeoutMs);
                 if (res?.success && res.responseData?.length === 8) return { ok: true, hex: toHex(res.responseData) };
                 return res?.success ? { ok: false, error: 'niepoprawna długość Boost' } : ackResult(res);
             });
         },
         boostWrite(bytes) {
-            return exclusive(async () => {
-                const off = notConnected(); if (off) return off;
-                if (lastCaps === null || !(lastCaps & CAP_BOOST)) return refused('brak obsługi Boost w ostatnim CAPS');
+            return exclusive(async (stale) => {
+                if (capsNow() === null || !(capsNow() & CAP_BOOST)) return refused('brak obsługi Boost w ostatnim CAPS');
                 const data = Array.from(bytes);
                 if (data.length !== 8 || !data.every((b) => Number.isInteger(b) && b >= 0 && b <= 255) || data[0] !== 1 || (data[1] & 0xf8) || data[2] < 10 || data[2] > 60 || data[2] % 10 || data[3] < 5 || data[3] > 30 || (data[4] !== 0 && (data[4] < 10 || data[4] > 160)) || data[5] !== 0 || data[6] !== 0 || data[7] !== crc8Smbus(data.slice(0, 7))) return { ok: false, error: 'niepoprawne ustawienia Boost' };
+                // The motor may have been swapped while the USB adapter stayed connected: ask it right before the write.
+                await readCapsNow();
+                if (stale() || !((capsNow() ?? 0) & CAP_BOOST)) return refused('ten silnik nie potwierdził obsługi Boost');
                 return ackResult(await withTimeout(requests.writeShortParameter(canbus, rm(), TARGET, CMD_BOOST, data), replyTimeoutMs));
             });
         },
         read(objectId, index, view) {
             return exclusive(async () => {
-                const off = notConnected(); if (off) return off;
                 if (!OBJECTS.has(objectId) || ![0, 1, 2, 3].includes(view) || !(index >= 0 && index <= 5)) {
                     return { ok: false, error: 'zły obiekt, poziom lub widok' };
                 }
@@ -160,8 +171,7 @@ function createV3ConfigTransport(canbus, {
         },
 
         write(bytes) {
-            return exclusive(async () => {
-                const off = notConnected(); if (off) return off;
+            return exclusive(async (stale) => {
                 const data = Array.from(bytes);
                 if (data.length < MIN_OBJECT_LEN || data.length > MAX_OBJECT_LEN || data[0] !== 0x42 || data[1] !== 0x56 || !OBJECTS.has(data[2])) {
                     return { ok: false, error: 'to nie jest obiekt 4 ani 5 transportu V3' };
@@ -182,10 +192,13 @@ function createV3ConfigTransport(canbus, {
                 const pending = rm().pendingAckRequests?.[TARGET]?.[CMD_BLOCK.canCommandCode]?.[CMD_BLOCK.canCommandSubCode];
                 if (pending) return { ok: false, reason: REASON_BUSY, index: 0, error: 'inne żądanie 0x6036 w toku' };
 
+                const lost = stale(); if (lost) return lost; // the CAPS read above may have outlived the link
+
                 // 1. Declaration: WRITE_CMD [len] -> DECL_ACK (NORMAL_ACK) or ERROR_ACK.
                 const decl = ackResult(await withTimeout(
                     requests.writeShortParameter(canbus, rm(), TARGET, CMD_BLOCK, [data.length]), replyTimeoutMs), { decl: true });
                 if (!decl.ok) return decl;
+                const gone = stale(); if (gone) return gone;
 
                 // 2. Register for the single result frame BEFORE the first data frame: the firmware
                 //    may abort mid-transfer with ERROR_ACK, and then no further frame is sent.
@@ -195,18 +208,18 @@ function createV3ConfigTransport(canbus, {
                         { resolve: (r) => { resolved = r; resolve(r); }, reject: () => {} });
                 });
                 try {
-                    await serializer.sendLongDataFrames(canbus, TARGET, CMD_BLOCK, data, { delayMs: frameDelayMs, shouldAbort: () => resolved !== null });
+                    await serializer.sendLongDataFrames(canbus, TARGET, CMD_BLOCK, data, { delayMs: frameDelayMs, shouldAbort: () => resolved !== null || stale() !== null });
                 } catch (error) {
                     return { ok: false, error: `wysyłanie ramek: ${error.message}` };
                 }
+                const cut = stale(); if (cut) return cut;
                 // 3. Exactly one result frame: NORMAL_ACK [gen] or ERROR_ACK [reason, index].
                 return ackResult(await withTimeout(result, replyTimeoutMs));
             });
         },
 
         control(op, arg, generation) {
-            return exclusive(async () => {
-                const off = notConnected(); if (off) return off;
+            return exclusive(async (stale) => {
                 if (![1, 2, 3, 5, 6].includes(op) || !(arg >= 0 && arg <= 255) || !(generation >= 0 && generation <= 0xFFFF)) {
                     return { ok: false, error: 'zła operacja, argument lub generacja' };
                 }
@@ -214,6 +227,7 @@ function createV3ConfigTransport(canbus, {
                 if (caps === null) return refused('brak odpowiedzi CAPS: operacja zablokowana');
                 if ((op === 5 || op === 6) && !(caps & CAP_MODEL)) return refused('firmware nie zgłasza modelu (bit 8): operacja zablokowana');
                 if ((op === 1 || op === 2 || op === 3) && !(caps & (CAP_MODEL | CAP_RIDER))) return refused('firmware nie zgłasza modelu ani obiektu 5: operacja zablokowana');
+                const lost = stale(); if (lost) return lost;
                 const res = await withTimeout(
                     requests.writeShortParameter(canbus, rm(), TARGET, CMD_CONTROL, [op, arg, generation & 0xFF, (generation >> 8) & 0xFF]), replyTimeoutMs);
                 return ackResult(res);

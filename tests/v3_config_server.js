@@ -283,6 +283,12 @@ const loud = () => { console.log = realLog; };
     const badCrc = await send(`V3M_BOOST_WRITE:${P.toHex(boostBad)}`);
     check('Boost with a bad CRC sends no frame', !badCrc.ok && fw.tx.length === 0);
 
+    // Motor swapped behind a USB adapter that stays connected: the old CAPS must not authorize the write.
+    fw.capsBits = P.CAP_MODEL; fw.tx.length = 0;
+    const swapped = await send(`V3M_BOOST_WRITE:${P.toHex(P.encodeBoost(P.boostDefaults()))}`);
+    check('Boost after a motor swap without USB reconnect is refused', !swapped.ok && !fw.tx.some((f) => (f.cmd & 0xFFFF) === 0x6038), JSON.stringify(fw.tx));
+    fw.capsBits = P.CAP_BOOST;
+
     // Boost may not even probe CAPS implicitly: a missing capability sends nothing.
     transport = createV3ConfigTransport(canbus, { frameDelayMs: 5 });
     send = ws(transport);
@@ -327,6 +333,41 @@ const loud = () => { console.log = realLog; };
     fw.tx.length = 0;
     const sw = await send(`V3M_WRITE:${P.toHex(obj)}`);
     check('silent controller: write refused, no write frame', sw.ok === false && sw.reason === 4 && !fw.tx.some((f) => f.op !== 1), JSON.stringify(fw.tx));
+
+    // ---- a reconnect voids the CAPS: nothing learned from one controller reaches the next ----
+    fw.silent = false;
+    fw.capsBits = P.CAP_MODEL | P.CAP_MODEL_WRITABLE | P.CAP_RIDER | P.CAP_BOOST;
+    const reconnect = () => { canbus.isStarted = false; canbus.isStarted = true; }; // what close() + init() do
+    const boostHex = P.toHex(P.encodeBoost(P.boostDefaults()));
+    transport = createV3ConfigTransport(canbus, { frameDelayMs: 5, readTimeoutMs: 1000, replyTimeoutMs: 1000 });
+    send = ws(transport);
+    for (const [name, message] of [['Boost read', 'V3M_BOOST_READ'], ['Boost write', `V3M_BOOST_WRITE:${boostHex}`],
+        ['object 4 write', `V3M_WRITE:${P.toHex(obj)}`], ['object 5 write', `V3M_WRITE:${P.toHex(P.encodeRiderWrite(rider))}`], ['control', 'V3M_CONTROL:1:0:9']]) {
+        await send('V3M_CAPS'); reconnect(); fw.tx.length = 0;
+        const reply = await send(message);
+        check(`reconnect with no call in between: ${name} sends nothing`, reply.ok === false && fw.tx.length === 0, JSON.stringify([reply, fw.tx]));
+    }
+    await send('V3M_CAPS');
+    check('CAPS read again: Boost works', (await send('V3M_BOOST_READ')).ok === true);
+
+    fw.tx.length = 0;
+    const queued = [send('V3M_CAPS'), send(`V3M_BOOST_WRITE:${boostHex}`), send(`V3M_WRITE:${P.toHex(obj)}`)];
+    reconnect();
+    const late = await Promise.all(queued);
+    check('jobs queued before a reconnect send nothing', late.every((r) => r.ok === false) && fw.tx.length === 0, JSON.stringify([late, fw.tx]));
+
+    await send('V3M_CAPS'); fw.tx.length = 0;
+    const realSend = canbus.sendFrame;
+    let cut = false;
+    canbus.sendFrame = async (command) => {
+        const sent = await realSend(command);
+        const last = fw.tx[fw.tx.length - 1];
+        if (!cut && last.cmd === 0x6036 && last.op === 0) { cut = true; reconnect(); }
+        return sent;
+    };
+    const torn = await send(`V3M_WRITE:${P.toHex(obj)}`);
+    canbus.sendFrame = realSend;
+    check('reconnect after the declaration: no data frame', cut && torn.ok === false && !fw.tx.some((f) => f.op >= 4 && f.op <= 6), JSON.stringify(fw.tx.map((f) => f.op)));
 
     // Disconnected adapter.
     canbus.isConnected = () => false;

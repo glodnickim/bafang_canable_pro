@@ -8,7 +8,7 @@ global.window = { dispatchEvent() {}, addEventListener() {} };
 global.__safety = { state: { isCanConnected: true }, socket: { addEventListener(type, fn) { (listeners[type] ||= []).push(fn); } }, logs };
 const stub = (text) => `data:text/javascript,${encodeURIComponent(text)}`;
 const shared = stub(`export const state=globalThis.__safety.state, socket=globalThis.__safety.socket; export const addLog=(...v)=>globalThis.__safety.logs.push(v); export const syncAllDeviceInfo=()=>{}, helpBadge=()=>null;`);
-const common = stub(`export const el=()=>null, socketReady=()=>globalThis.__safety.state.isCanConnected, markReadNeeded=()=>{}, writeBankAndWait=async()=>({ok:true}), writeTuningAndWait=async()=>({ok:true}), saveToFlashAndWait=async()=>({ok:true}), readBankAndWait=async()=>({ok:true});`);
+const common = stub(`export const el=()=>null, socketReady=()=>globalThis.__safety.state.isCanConnected, markReadNeeded=()=>{}, writeBankAndWait=async()=>{globalThis.__safety.hook?.('bank'); return {ok:true};}, writeTuningAndWait=async()=>{globalThis.__safety.hook?.('tuning'); return {ok:true};}, saveToFlashAndWait=async()=>{globalThis.__safety.hook?.('flash'); return {ok:true};}, readBankAndWait=async()=>{globalThis.__safety.hook?.('readBank'); return {ok:true};};`);
 const legacy = stub(`export const syncAllCompatibilityData=async()=>{}, writeLegacyBlocks=async()=>({ok:true,written:[],uncertain:[]}), pendingLegacyChanges=()=>[], restoreLegacyDraft=()=>{}, LONG_WRITE_GAP_MS=0;`);
 mod.registerHooks({
  resolve(specifier, context, next) {
@@ -24,7 +24,7 @@ mod.registerHooks({
  load(url, context, next) {
   const result = next(url, context);
   if (url.endsWith('/v3-model-panel.js')) return {...result, source: fs.readFileSync(new URL(url),'utf8').replace('P.createModelClient(P.createSocketTransport(socket))','globalThis.__safety.client') + '\nexport { model as testModel };'};
-  if (url.endsWith('/global-actions.js')) return {...result, source: fs.readFileSync(new URL(url),'utf8') + '\nexport { performSave, unsavedInRam };'};
+  if (url.endsWith('/global-actions.js')) return {...result, source: fs.readFileSync(new URL(url),'utf8') + '\nexport { performSave, unsavedInRam, writeScope, describeScope };'};
   return result;
  }
 });
@@ -121,6 +121,70 @@ function check(name, ok) { console.log(`  ${ok ? 'PASS' : 'FAIL'} ${name}`); if 
  panel.restoreModelFromRead();
  check('undo returns to the read Boost', m.boost.strength===m.boostBaseline.strength);
  check('effective current: min(set, limit+2, 16), else none', panel.boostCurrentA(160,15)===16 && panel.boostCurrentA(160,12)===14 && panel.boostCurrentA(150,15)===null && panel.boostCurrentA(0,15)===null && panel.boostCurrentA(160,18)===null);
+
+ // ---- review: nothing that was not sent, or not stored by the controller, is called saved ----
+ const fire=(data)=>{for(const fn of listeners.message || []) fn({data});};
+ const drop=()=>{global.__safety.state.isCanConnected=false; fire('CAN_DEVICE_STATUS:LINK_LOST');};
+ const back=()=>{global.__safety.state.isCanConnected=true; fire('CAN_DEVICE_STATUS:CONNECTED');};
+ const realTimer=global.setTimeout; global.setTimeout=(fn)=>realTimer(fn,0);
+ const claimed=()=>logs.some(x=>String(x[1]).includes('Accepted as permanent'));
+ const said=(pattern)=>logs.some(x=>pattern.test(String(x[1])));
+ let bikeRider={...rider}, storedAfter=0, reads=0, trace=[], cutAt=-1;
+ const call=(name)=>{ if(!global.__safety.state.isCanConnected) throw Error('not connected'); trace.push(name); if(trace.length-1===cutAt){drop(); throw Error('link lost at '+name);} };
+ global.__safety.hook=call;
+ Object.assign(global.__safety.client, {
+  discover:async()=>{call('discover'); return caps;},
+  read:async(i,v)=>{call('read'+v); return {levels:P.cloneLevels(levels),generation:1,rangeKnown:true};},
+  readRider:async()=>{call('readRider'); return {rider:{...bikeRider},generation:1};},
+  write:async(first,data)=>{call('write4'); levels.splice(first-1,data.length,...P.cloneLevels(data)); return {ok:true,generation:1};},
+  writeRider:async(r)=>{call('write5'); bikeRider={...r}; return {ok:true,generation:1};},
+  persist:async()=>{call('persist'); return {ok:true};},
+  readBoost:async()=>{call('readBoost'); return {...stored,saved:++reads>storedAfter};},
+  writeBoost:async(v)=>{call('writeBoost'); stored={...v}; reads=0; return {ok:true,saved:storedAfter===0};},
+ });
+ const start=async()=>{ cutAt=-1; back(); storedAfter=0; reads=0; await panel.readModelFromBike(); m.saveResult=null; logs.length=0; trace=[]; actions.markUnsavedInRam(); };
+ const edit=()=>{ m.levels[0].carry = m.levels[0].carry===50?51:50; m.rider.iqMinLow = m.rider.iqMinLow===30?31:30; m.boost.strength = m.boost.strength===25?26:25; return {carry:m.levels[0].carry, iq:m.rider.iqMinLow, strength:m.boost.strength}; };
+ const kept=(e)=>m.levels[0].carry===e.carry && m.rider.iqMinLow===e.iq && m.boost.strength===e.strength;
+
+ await start(); let e=edit(); drop(); back();
+ const dialog=actions.describeScope(actions.writeScope(),'permanent').skipped.join(' | ');
+ check('reconnected: the dialog names what will not be sent', ['V3 modes','V3 rider','V3 Boost'].every(n=>new RegExp(n+' [^|]*NOT sent').test(dialog)));
+ await actions.performSave('permanent');
+ check('reconnected: unsent edits stay unsaved and are not called permanent', actions.unsavedInRam && !claimed() && kept(e) && said(/NOT sent[^.]*V3 modes, V3 rider, V3 Boost/));
+ await start(); e={strength: m.boost.strength===25?26:25}; m.boost.strength=e.strength; drop(); back(); await panel.readModelFromBike(); m.boost.strength=e.strength; m.readOk.boost=false; logs.length=0; actions.markUnsavedInRam();
+ await actions.performSave('permanent');
+ check('only Boost unsendable: still unsaved and named', actions.unsavedInRam && !claimed() && said(/NOT sent[^.]*V3 Boost/) && !trace.includes('writeBoost'));
+
+ await start(); edit(); storedAfter=1000; await actions.performSave('permanent');
+ check('b6 stays 0: unsaved, "przyjęty, jeszcze nie zapisany"', actions.unsavedInRam && !claimed() && said(/przyjęty, jeszcze nie zapisany na stałe/));
+ logs.length=0; await actions.performSave('permanent');
+ check('a second save still does not claim it while b6 is 0', actions.unsavedInRam && !claimed());
+ await start(); edit(); storedAfter=3; await actions.performSave('permanent');
+ check('b6 turns 1 during the wait: permanent', !actions.unsavedInRam && claimed());
+
+ // ---- the link drops at every single call of both save paths ----
+ global.__safety.state.ebicsReceivedBanks=[true]; global.__safety.state.tuningSynced=true; global.__safety.state.lastTuning={};
+ global.__safety.state.lastBanks=[{active_bank:0,levels:[{minimum_pedal_load_kg:4,riding_minimum_pedal_load_kg:3}]}];
+ const press=()=>{ const lv=global.__safety.state.lastBanks[0].levels[0]; lv.minimum_pedal_load_kg = lv.minimum_pedal_load_kg===4?5:4; };
+ await start(); edit(); storedAfter=2; await actions.performSave('permanent');
+ const globalSteps=[...trace];
+ check('global dry run goes through every step', claimed() && ['bank','write4','write5','tuning','persist','flash','writeBoost','readBoost'].every(n=>globalSteps.includes(n)));
+ for(let i=0;i<globalSteps.length;i++){
+  await start(); e=edit(); storedAfter=2; cutAt=i; await actions.performSave('permanent');
+  check(`global save interrupted at #${i} ${globalSteps[i]}: unsaved, not claimed, edits on screen`, actions.unsavedInRam && !claimed() && kept(e));
+ }
+ await start(); edit(); press(); storedAfter=2; await panel.saveToBike();
+ const panelSteps=[...trace];
+ check('panel dry run goes through every step', m.saveResult.ok && ['write4','write5','bank','persist','flash','writeBoost','readBank','read0','readBoost'].every(n=>panelSteps.includes(n)));
+ for(let i=0;i<panelSteps.length;i++){
+  await start(); e=edit(); press(); storedAfter=2; cutAt=i;
+  const ok=await panel.saveToBike();
+  const text=m.saveResult?.text || '';
+  const honest = ok ? /jeszcze nie zapisany na stałe/.test(text) && !/^Zapisano na stałe/.test(text)
+   : !m.saveResult.ok && kept(e) && panel.pendingChanges().some(x=>x.startsWith('Boost')) && panel.pendingChanges().some(x=>x.startsWith('P1'));
+  check(`panel save interrupted at #${i} ${panelSteps[i]}: not claimed, edits kept`, honest);
+ }
+ back(); global.__safety.hook=null; global.setTimeout=realTimer;
  if(failures){console.error(`v3_save_safety: ${failures} failure(s)`);process.exitCode=1;}else console.log('v3_save_safety: all checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 
