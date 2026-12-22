@@ -72,6 +72,7 @@ const model = {
     boost: P.boostDefaults(), // 0x6038 settings, its own command (bit 20)
     boostBaseline: null,
     boostSaved: null, // b6 bit 0 of the last read: stored permanently by the controller
+    boostPending: false, // our own accepted write that the controller has not reported as stored yet
     boostLevel: 4, // index of the level in the Boost W preview
     generation: null,
     client: null,
@@ -898,7 +899,9 @@ function refreshBoostState() {
         ? `Górna granica to prąd baterii: ${fmtA(amps)} × ${String(Math.round(volts * 10) / 10).replace('.', ',')} V (${measured > 0 ? 'napięcie teraz' : 'napięcie nominalne'}) ≈ ${Math.round(amps * volts)} W.`
         : 'Górną granicą jest prąd baterii.');
     set('evdV3BoostStored', !read || boostDirty() || model.boostSaved === null ? ''
-        : model.boostSaved ? 'Sterownik: zapisane na stałe.' : 'Sterownik: przyjęte, jeszcze nie zapisane na stałe (zapisze na postoju).');
+        : model.boostSaved ? 'Sterownik: zapisane na stałe.'
+            : model.boostPending ? 'Sterownik: przyjęte, jeszcze nie zapisane na stałe (zapisze na postoju).'
+                : 'Sterownik: działa, ale nie jest zapisane na stałe (utrwali je zapis na stałe).');
 }
 
 function boostEdited() {
@@ -1607,7 +1610,7 @@ export async function readModelFromBike() {
     model.readOk = { levels: false, rider: false, boost: false };
     const epoch = connectionEpoch;
     await discoverModel();
-    if (model.caps && !model.caps.boost) { model.boost = P.boostDefaults(); model.boostBaseline = null; model.boostSaved = null; }
+    if (model.caps && !model.caps.boost) { model.boost = P.boostDefaults(); model.boostBaseline = null; model.boostSaved = null; model.boostPending = false; }
     if (!model.caps?.model && !model.caps?.rider && !model.caps?.boost) {
         model.note = '';
         addLog('INFO', 'Model V3: sterownik go nie obsługuje, zostaje preset fabryczny na ekranie.');
@@ -1652,6 +1655,7 @@ export async function readModelFromBike() {
             model.boost = boostFields(back);
             model.boostBaseline = boostFields(back);
             model.boostSaved = back.saved;
+            if (back.saved) model.boostPending = false;
             model.readOk.boost = true;
             notes.push('Boost odczytany.');
         } catch (error) {
@@ -1741,6 +1745,7 @@ export async function writeBoost() {
     }
     model.boostBaseline = sent;
     model.boostSaved = !!result.saved;
+    model.boostPending = !model.boostSaved;
     model.note = `Boost przyjęty, odczyt kontrolny zgodny. ${result.saved ? 'Zapisany na stałe.' : 'Sterownik zapisze go na postoju.'}`;
     addLog('ACK', model.note);
     renderPanel();
@@ -1759,6 +1764,7 @@ export async function awaitBoostStored(onTick = () => {}) {
         if (epoch !== connectionEpoch || !state.isCanConnected) return false;
         try { model.boostSaved = (await clientFor().readBoost()).saved; } catch (error) { addLog('ERR', `Odczyt Boost: ${error.message}`); }
     }
+    if (model.boostSaved) model.boostPending = false;
     return !!model.boostSaved;
 }
 
@@ -1888,11 +1894,13 @@ export const v3ModelScope = () => {
         writable, dirty: v3ModelIsDirty() || !model.baseline,
         riderWritable, riderDirty: riderDirty(),
         boostWritable, boostDirty: boostDirty(),
-        // Accepted earlier but not yet stored by the controller (b6 bit 0 = 0).
+        // b6 bit 0 = 0. Pending: our accepted write, the controller stores it by itself. Otherwise
+        // nothing will store it until it is written (a new controller, defaults loaded in RAM).
         boostUnstored: !!model.boostBaseline && model.boostSaved === false,
+        boostPending: model.boostPending,
         // Edits of something read before that cannot be written now (reconnected, not read again).
         held: [!writable && v3ModelIsDirty() && 'V3 modes', !riderWritable && !!model.riderBaseline && riderDirty() && 'V3 rider',
-            !boostWritable && boostDirty() && 'V3 Boost'].filter(Boolean),
+            !boostWritable && (boostDirty() || model.boostPending) && 'V3 Boost'].filter(Boolean),
     };
 };
 

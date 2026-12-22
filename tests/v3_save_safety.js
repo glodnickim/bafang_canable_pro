@@ -162,6 +162,21 @@ function check(name, ok) { console.log(`  ${ok ? 'PASS' : 'FAIL'} ${name}`); if 
  await start(); edit(); storedAfter=3; await actions.performSave('permanent');
  check('b6 turns 1 during the wait: permanent', !actions.unsavedInRam && claimed());
 
+ // ---- review R2: b6=0 on a plain read is not "a save in progress" ----
+ await start(); storedAfter=1; reads=0; await panel.readModelFromBike(); logs.length=0; trace=[];
+ check('new controller, b6=0: not taken for our pending write', m.boostSaved===false && !m.boostPending);
+ check('the dialog names Boost in a permanent save', /V3 Boost/.test(actions.describeScope(actions.writeScope(),'permanent').included.join(' | ')));
+ storedAfter=2; await actions.performSave('permanent');
+ check('new controller, nothing edited: written once, then permanent', trace.filter(n=>n==='writeBoost').length===1 && claimed() && !actions.unsavedInRam);
+ await start(); m.boost.strength=m.boost.strength===25?26:25; storedAfter=1000; await actions.performSave('permanent');
+ check('our write, b6=0: pending', m.boostPending);
+ trace=[]; logs.length=0; await actions.performSave('permanent');
+ check('pending write is awaited, not repeated', !trace.includes('writeBoost') && trace.includes('readBoost') && !claimed());
+ drop(); back(); logs.length=0; await actions.performSave('permanent');
+ check('pending Boost, reconnected without a read: not called permanent', actions.unsavedInRam && !claimed() && said(/V3 Boost/));
+ storedAfter=0; await panel.readModelFromBike(); logs.length=0; await actions.performSave('permanent');
+ check('read after reconnect says stored: pending cleared', !m.boostPending && claimed());
+
  // ---- the link drops at every single call of both save paths ----
  global.__safety.state.ebicsReceivedBanks=[true]; global.__safety.state.tuningSynced=true; global.__safety.state.lastTuning={};
  global.__safety.state.lastBanks=[{active_bank:0,levels:[{minimum_pedal_load_kg:4,riding_minimum_pedal_load_kg:3}]}];

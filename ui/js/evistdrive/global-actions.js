@@ -212,7 +212,8 @@ async function performSave(mode) {
         // Boost last, so that its failure cannot stop anything else from being stored.
         let boostStored = true;
         if (scope.model.boostWritable && (scope.model.boostDirty || scope.model.boostUnstored)) {
-            if (scope.model.boostDirty && !(await writeBoost())) {
+            const mustWrite = scope.model.boostDirty || !scope.model.boostPending;
+            if (mustWrite && !(await writeBoost())) {
                 markUnsavedInRam();
                 addLog('ERR', `The Boost settings were not written or not confirmed; they stay on screen. Everything else that was sent was accepted as permanent.${heldNote}`);
                 return;
@@ -255,7 +256,7 @@ function describeScope(scope, mode) {
     if (scope.tuning) included.push('the whole-bike ride-feel tuning');
     else skipped.push('the whole-bike ride-feel tuning — never read from this bike');
     // The controller stores Boost by itself, so like the limits it cannot be tried out.
-    if (scope.model.boostWritable && scope.model.boostDirty) {
+    if (scope.model.boostWritable && (scope.model.boostDirty || (mode === 'permanent' && scope.model.boostUnstored))) {
         if (mode === 'permanent') included.push('V3 Boost settings (the controller stores them at standstill)');
         else skipped.push('V3 Boost settings — the controller always stores these permanently');
     }
