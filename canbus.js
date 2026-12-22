@@ -1177,7 +1177,18 @@ class CanBusService extends EventEmitter {
             this.echoId = (this.echoId + 1) % 10;
             frameToSend.echo_id = this.echoId; frameToSend.channel = 0; frameToSend.flags = 0; frameToSend.reserved = 0; 
             //console.log(`Sending CAN frame: ID=${idHex}, Data=[${dataBytes.map(b => b.toString(16).padStart(2,'0')).join(',')}]`);
-            const success = await this.canDevice.writeCANFrame(frameToSend);
+            // A write can finish long after this link was closed or replaced (a stuck transfer):
+            // its outcome must not touch the new one.
+            const device = this.canDevice, generation = this.connectionGeneration;
+            const current = () => device === this.canDevice && generation === this.connectionGeneration;
+            let success;
+            try {
+                success = await device.writeCANFrame(frameToSend);
+            } catch (err) {
+                if (!current()) err.staleLink = true;
+                throw err;
+            }
+            if (!current()) return !!success; // the caller learns the outcome, the new link nothing
             if (!success) {
                 console.error('CAN -> Failed send');
                 // A refused write is a hint, not a verdict â€” let the next liveness check
@@ -1188,6 +1199,7 @@ class CanBusService extends EventEmitter {
             return true;
             } catch (err) {
                 console.error('Error sending CAN frame:', err);
+                if (err.staleLink) throw err;
                 if (classifyUsbError(err) === 'fatal') {
                     this._handleCanError(err);
                 } else {

@@ -19,6 +19,10 @@ const RELEASE_WAIT_MS = 120000;
 const RELEASE_AFTER_POWER_MS = 10000;
 const MOTOR_ENTRY_SEND_TIMEOUT_MS = 300;
 const MOTOR_ENTRY_DRAIN_TIMEOUT_MS = 500;
+// Every other frame: USB normally takes it within milliseconds.
+const USB_WRITE_TIMEOUT_MS = 5000;
+const USB_WATCH_TICK_MS = 500; // one shared timer: a timer per chunk would slow the data phase
+const STUCK_WRITE_ERROR = 'The adapter did not finish sending a frame within 5 s, so the update was stopped. Unplug the CANable adapter from USB, plug it in again, then start the update again.';
 const MOTOR_ENTRY_TIMEOUT_ERROR = 'The adapter did not confirm sending the motor bootloader request. Unplug the CANable adapter from USB, which discards anything it still holds, plug it in again, then retry. To enter manually, switch the bike off and on during step 1.';
 
 async function boundedWait(promise, ms) {
@@ -40,6 +44,7 @@ class FwUpdater {
         this._attemptGen = 0;
         this.bootEntryAttempts = 0;
         this.manualEntryShown = false;
+        this.pendingWrites = new Set(); // frames USB has not finished, across attempts
         this.init()
         this.setupCunbus()
         this.delayUs = delayUs;
@@ -67,6 +72,8 @@ class FwUpdater {
         this.lastBootEntrySentAt = null;
         this.bootEntryAborted = false;
         this.bootEntryTimedOut = false;
+        this.stuckError = null;       // set when a frame did not leave within USB_WRITE_TIMEOUT_MS
+        this.imageAccepted = false;   // the device took the whole image; only the ending is left
         this.motorSpeed = null;
         this.motorCurrent = null;
         this.stationaryCount = 0;
@@ -439,7 +446,7 @@ class FwUpdater {
         // Observe every rejection immediately; do not retry an ambiguous write.
         const done = () => { if (this.echoWaiter) this.echoWaiter(); };
         try {
-            Promise.resolve(this.canbus.sendRawFrame(fullId, data)).then(ok => {
+            this.writeFrame(fullId, data).then(ok => {
                 if (!ok) throw new Error(`USB write failed for HMI frame ${fullId}.`);
                 entry.usbDone = true;
                 if (entry.echo) this.hmiPendingEchoes.delete(fullId);
@@ -452,7 +459,92 @@ class FwUpdater {
         }
         return true;
     }
-    async sendRawFrameWithRetry(id,data,retries = 3, pipeline = false, gen = null){
+    stuckWriteFailure() {
+        const error = new Error(STUCK_WRITE_ERROR);
+        error.stuckWrite = true;
+        error.bootEntryTimeout = true; // handled like the boot entry timeout: no retry, same fence
+        return error;
+    }
+    // Hands one frame to the adapter. It stays in pendingWrites until USB really finishes it,
+    // however long ago we stopped waiting. limitMs null: the caller has its own limit.
+    writeFrame(fullId, data, limitMs = USB_WRITE_TIMEOUT_MS) {
+        const raw = Promise.resolve(this.canbus.sendRawFrame(fullId, data));
+        const write = { raw, done: null, gen: this._attemptGen, ticksLeft: 0, expire: null };
+        this.pendingWrites.add(write);
+        if (limitMs === null) {
+            const settled = () => this.pendingWrites.delete(write);
+            raw.then(settled, settled);
+            return raw;
+        }
+        write.done = new Promise((resolve, reject) => {
+            write.expire = reject;
+            write.ticksLeft = Math.ceil(limitMs / USB_WATCH_TICK_MS) + 1; // the first tick may be due at once
+            raw.then(value => { this.pendingWrites.delete(write); resolve(value); },
+                error => { this.pendingWrites.delete(write); reject(error); });
+        });
+        this.watchWrites();
+        return write.done;
+    }
+    watchWrites() {
+        if (this.writeWatch) return;
+        this.writeWatch = setTimeout(() => {
+            this.writeWatch = null;
+            let waiting = false;
+            for (const write of this.pendingWrites) {
+                if (!write.expire) continue;
+                if (--write.ticksLeft > 0) { waiting = true; continue; }
+                const expire = write.expire;
+                write.expire = null;
+                // A write of an earlier attempt only fails its own caller.
+                if (write.gen === this._attemptGen) this.abortStuckWrite();
+                expire(this.stuckWriteFailure());
+            }
+            if (waiting) this.watchWrites();
+        }, USB_WATCH_TICK_MS);
+    }
+    // Stops the attempt for good: nothing more is sent in it.
+    abortStuckWrite() {
+        if (this.bootEntryTimedOut) return; // already stopped and fenced
+        const attempt = this.attempt;
+        this.stuckError = STUCK_WRITE_ERROR;
+        this.transferError = STUCK_WRITE_ERROR; // ends the ACK waits
+        this.hmiWriteError = this.stuckWriteFailure();
+        this.end = true;
+        this.bootEntryAborted = true;
+        this.bootEntryTimedOut = true;
+        this.logMessage(this.imageAccepted
+            ? 'The adapter did not finish sending a frame within 5 s.' : STUCK_WRITE_ERROR, 'ERROR');
+        if (!attempt) return;
+        attempt.timedOut = true;
+        attempt.stopReason = STUCK_WRITE_ERROR;
+        attempt.fence = this.fenceAdapter();
+        attempt.signalTimeout();
+    }
+    // A frame USB has not finished may still leave the adapter later: no update starts behind it.
+    keepHungWrite(raw) {
+        const hung = this.canbus.hungWrites || (this.canbus.hungWrites = new Set());
+        hung.add(raw);
+        const gone = () => hung.delete(raw);
+        raw.then(gone, gone);
+    }
+    async fenceAdapter() {
+        let resetResult;
+        try {
+            await boundedWait(Promise.resolve().then(() => this.canbus.emergencyResetAdapter())
+                .then(result => { resetResult = result; }), 1500);
+        } catch { /* report failure below */ }
+        this.logMessage(resetResult?.ok
+            ? 'USB reset sent to the adapter. Unplug and re-plug it before the next attempt.'
+            : 'Adapter reset failed - UNPLUG IT NOW', 'ERROR');
+        // A reset adapter has dropped what it held.
+        if (!resetResult?.ok) for (const write of this.pendingWrites) this.keepHungWrite(write.raw);
+        this.pendingWrites.clear();
+        try {
+            await boundedWait(Promise.resolve().then(() => this.canbus.close()), 7000);
+        } catch { /* reset outcome was already reported */ }
+    }
+    async sendRawFrameWithRetry(id,data,retries = 3, pipeline = false, gen = null, limitMs = USB_WRITE_TIMEOUT_MS){
+        if (this.stuckError) throw this.stuckWriteFailure();
         if (this.bootEntryTimedOut) return false;
         // Every step of the flash funnels through here, so one check covers all of them.
         // Without it a link that dies mid-flash is only noticed at the next ACK checkpoint
@@ -472,7 +564,7 @@ class FwUpdater {
             const pending = waitForChunk ? { id: fullId, confirmed: false } : null;
             if (pending) this.chunkEchoPending = pending;
             try {
-            sent = await this.canbus.sendRawFrame(this.leadingIdNum+id,data);
+            sent = await this.writeFrame(this.leadingIdNum+id, data, limitMs);
             if (gen !== null && gen !== this._attemptGen) return false;
             if (sent && pending) {
                 const deadline = Date.now() + this.chunkEchoTimeoutMs;
@@ -568,7 +660,7 @@ class FwUpdater {
                 // Pedalling can also begin within 300 ms. The motor checks its own state in
                 // TASK-EVD-MOTOR-3005-STANDSTILL-GUARD-001 before resetting.
                 try {
-                    const send = this.sendRawFrameWithRetry('5103005', '00', 0, false, gen);
+                    const send = this.sendRawFrameWithRetry('5103005', '00', 0, false, gen, null);
                     send.catch(e => this.logMessage(`Motor boot entry send failed: ${e.message || e}`, 'ERROR'));
                     const completed = await boundedWait(send, MOTOR_ENTRY_SEND_TIMEOUT_MS);
                     if (gen !== this._attemptGen && (completed || !attempt.draining)) return;
@@ -578,19 +670,7 @@ class FwUpdater {
                         this.bootEntryAborted = true;
                         this.bootEntryTimedOut = true;
                         attempt.timedOut = true;
-                        attempt.fence = (async () => {
-                            let resetResult;
-                            try {
-                                await boundedWait(Promise.resolve().then(() => this.canbus.emergencyResetAdapter())
-                                    .then(result => { resetResult = result; }), 1500);
-                            } catch { /* report failure below */ }
-                            this.logMessage(resetResult?.ok
-                                ? 'USB reset sent to the adapter. Unplug and re-plug it before the next attempt.'
-                                : 'Adapter reset failed - UNPLUG IT NOW', 'ERROR');
-                            try {
-                                await boundedWait(Promise.resolve().then(() => this.canbus.close()), 7000);
-                            } catch { /* reset outcome was already reported */ }
-                        })();
+                        attempt.fence = this.fenceAdapter();
                         attempt.signalTimeout();
                         return;
                     }
@@ -1002,6 +1082,7 @@ class FwUpdater {
     async announceFirmwareUpgradeEnd() {
         this.logMessage('Step 8: Announcing firmware upgrade end...', 'INFO');
         if (this.strictChunkEcho) {
+            this.imageAccepted = true;
             // Verified successful BESST session: final zero status, ~200 ms, 3005#01,
             // then 3005#00 for 34 s. User confirmed startup after a power cycle.
             // Do not reproduce BESST's repeated 4000 requests to enter the updater.
@@ -1013,7 +1094,7 @@ class FwUpdater {
                 await this.holdHmiUpdateEnd();
             } catch (error) {
                 // The image was accepted before this phase; a lost adapter does not undo that.
-                this.logMessage(`The display accepted the firmware, but the connection to the adapter was lost at the end: ${error?.message || error}. Leave the adapter unplugged and switch the bike off and on.`, 'WARN');
+                this.logMessage(`The display accepted the firmware, but the connection to the adapter was lost at the end: ${error?.stuckWrite ? 'a frame was not sent within 5 s' : error?.message || error}. Leave the adapter unplugged and switch the bike off and on.`, 'WARN');
                 return;
             }
             await this.checkMotorAfterHmiUpdate();
@@ -1092,7 +1173,7 @@ class FwUpdater {
                 if (this.holdSentAt === null) this.holdSentAt = now();
                 const started = { done: false, error: null };
                 // retries 0: a refused frame on a bus without power is expected here.
-                this.sendRawFrameWithRetry('5FF3005', lost || now() >= until ? '01' : '00', 0)
+                this.sendRawFrameWithRetry('5FF3005', lost || now() >= until ? '01' : '00', 0, false, null, null)
                     .catch(error => { started.error = error || new Error('CAN send failed'); })
                     .finally(() => { started.done = true; });
                 write = started;
@@ -1148,6 +1229,9 @@ class FwUpdater {
     // fine, bike switched off" still passes here and fails later, at step 2, with the
     // reworded message that says to check the bike.
     async preflightAdapter() {
+        if (this.canbus.hungWrites?.size) {
+            return { ok: false, reason: 'the adapter still holds a frame from the previous update. Unplug the CANable adapter from USB and plug it in again (if this message stays, restart the program)' };
+        }
         if (!this.canbus.isConnected()) {
             return { ok: false, reason: 'the CANable adapter is not connected' };
         }
@@ -1157,6 +1241,7 @@ class FwUpdater {
     }
     async runUpdateAttempt(fileBuffer,mode,attempt) {
         const gen = ++this._attemptGen;
+        this.attempt = attempt;
         this.init();
         if(mode == "HMI")
             this.setupForHMI()
@@ -1186,7 +1271,7 @@ class FwUpdater {
         let attemptFailed = false;
         try {
             await Promise.race([readinessProbe, attempt.timeout.then(() => {
-                const error = new Error(MOTOR_ENTRY_TIMEOUT_ERROR);
+                const error = new Error(attempt.stopReason || MOTOR_ENTRY_TIMEOUT_ERROR);
                 error.bootEntryTimeout = true;
                 throw error;
             })]);
@@ -1195,7 +1280,7 @@ class FwUpdater {
                     throw new Error('Motor boot entry loop did not stop');
                 }
                 if (this.bootEntryTimedOut) {
-                    const error = new Error(MOTOR_ENTRY_TIMEOUT_ERROR);
+                    const error = new Error(this.stuckError || MOTOR_ENTRY_TIMEOUT_ERROR);
                     error.bootEntryTimeout = true;
                     throw error;
                 }
@@ -1237,11 +1322,18 @@ class FwUpdater {
             try { await boundedWait(this.bootEntryLoop, MOTOR_ENTRY_DRAIN_TIMEOUT_MS); } catch { /* already reported */ }
             try { await boundedWait(this.progressLoop, MOTOR_ENTRY_DRAIN_TIMEOUT_MS); } catch { /* already reported */ }
             try { await boundedWait(readinessProbe, MOTOR_ENTRY_DRAIN_TIMEOUT_MS); } catch { /* reported by readinessProbe */ }
+            // An attempt can fail for another reason while a frame is still in USB. Give it the
+            // rest of its limit, so that the next update cannot start behind it.
+            if (attempt.last && !attempt.timedOut) {
+                const open = [...this.pendingWrites].filter(write => write.done);
+                await Promise.allSettled(open.map(write => write.done));
+                if (open.some(write => this.pendingWrites.has(write))) this.abortStuckWrite();
+            }
             if (attempt.fence) await attempt.fence;
             attempt.draining = false;
         }
-        if (attempt.timedOut) {
-            const error = new Error(MOTOR_ENTRY_TIMEOUT_ERROR);
+        if (attempt.timedOut && !this.imageAccepted) {
+            const error = new Error(attempt.stopReason || MOTOR_ENTRY_TIMEOUT_ERROR);
             error.bootEntryTimeout = true;
             throw error;
         }
@@ -1307,7 +1399,7 @@ class FwUpdater {
             let attemptsRun = 0;
             for (let attempt = 1; attempt <= this.maxUpdateAttempts; attempt++) {
                 attemptsRun = attempt;
-                const attemptState = { timedOut: false, fence: null };
+                const attemptState = { timedOut: false, fence: null, last: attempt >= this.maxUpdateAttempts };
                 attemptState.timeout = new Promise(resolve => { attemptState.signalTimeout = resolve; });
                 try {
                     if (attempt > 1)
@@ -1336,6 +1428,8 @@ class FwUpdater {
             this.logMessage(error, 'ERROR');
             this.logMessage('Firmware update failed or was not completed.', 'ERROR');
         } finally {
+            // Without a fence (the ending of a display update) a frame may still be waiting.
+            for (const write of this.pendingWrites) this.keepHungWrite(write.raw);
             this.restorePriority();
             this.end = true
             if (!ok) this.dumpFrameTrace();
