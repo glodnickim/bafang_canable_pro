@@ -1627,7 +1627,11 @@ input.evd-sl-number:focus { outline: 2px solid var(--evd-accent, #2563eb); outli
 .evd-rider-toggle .evd-v3-limit { display: flex; }
 .evd-rider-item .evd-sl-head { flex-wrap: wrap; }
 .evd-rider-chart { display: block; width: 100%; height: 70px; max-width: 100%; background: #f8fafc; border-radius: 6px; }
-.evd-rider-item.is-preview, .evd-rider-toggle.is-preview { filter: grayscale(.9); opacity: .62; }
+.evd-rider-item.is-preview, .evd-rider-toggle.is-preview, .evd-v3-rider-grid.is-preview { filter: grayscale(.9); opacity: .62; }
+.evd-v3-rider-grid > .evd-v3-oneline { grid-column: 1 / -1; }
+#evdV3Boost .evd-v3-effective, #evdV3Boost .evd-v3-muted { line-height: 1.4; margin-top: .25rem; }
+#evdV3Boost .evd-v3-actions { margin-top: .5rem; }
+.evd-v3-boost-warn { color: #b45309; font-size: 12px; font-weight: 700; }
 
 /* One save path (owner 2026-11-18): what the screen is versus the bike, one button. */
 .evd-save-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;

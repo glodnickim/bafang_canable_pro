@@ -25,6 +25,34 @@ const throwsMsg = (name, fn, part) => {
     }
     check('carry bit 16', P.CAP_CARRY_V2 === 65536);
 
+    eq('Boost CRC SMBUS reference', P.crc8Smbus(Uint8Array.from('123456789', (c) => c.charCodeAt(0))), 0xf4);
+    const boost = P.boostDefaults();
+    const wire = P.encodeBoost(boost);
+    eq('Boost default wire vector', Array.from(wire), [1, 7, 60, 20, 0, 0, 0, 255]);
+    check('Boost defaults round trip', P.decodeBoost(wire).duration === 60);
+    const badBoost = wire.slice(); badBoost[7] ^= 1;
+    throwsMsg('Boost CRC rejected', () => P.decodeBoost(badBoost), 'Boost');
+    for (const [field, values] of Object.entries({ duration: [0, 9, 11, 61], strength: [4, 31], currentDeciamp: [1, 9, 161] })) {
+        for (const value of values) check(`Boost rejects ${field}=${value}`, P.validateBoost({ ...boost, [field]: value }).length > 0);
+    }
+    // Range edges; byte layout and CRC-8 (poly 0x07, init 0) as in the motor's src/boost_config.c.
+    for (const [field, values] of Object.entries({ duration: [10, 60], strength: [5, 30], currentDeciamp: [0, 10, 160] })) {
+        for (const value of values) check(`Boost accepts ${field}=${value}`, P.validateBoost({ ...boost, [field]: value }).length === 0);
+    }
+    const off = P.encodeBoost({ enabled: false, allModes: false, autoSPlus: false, duration: 10, strength: 5, currentDeciamp: 160 });
+    eq('Boost edge vector', Array.from(off.subarray(0, 7)), [1, 0, 10, 5, 160, 0, 0]);
+    eq('Boost edge CRC', off[7], P.crc8Smbus(off.subarray(0, 7)));
+    const stored = wire.slice(); stored[6] = 1; stored[7] = P.crc8Smbus(stored.subarray(0, 7));
+    check('Boost b6 bit 0 = stored', P.decodeBoost(stored).saved === true && P.decodeBoost(wire).saved === false);
+    for (const [index, value, name] of [[0, 2, 'version'], [1, 0x0f, 'reserved flag'], [5, 1, 'byte 5'], [6, 2, 'byte 6'], [2, 15, 'duration'], [4, 9, 'current']]) {
+        const bad = wire.slice(); bad[index] = value; bad[7] = P.crc8Smbus(bad.subarray(0, 7));
+        throwsMsg(`Boost decode rejects ${name} with a good CRC`, () => P.decodeBoost(bad), 'Boost');
+    }
+    P.setBoostCapability(false);
+    eq('S+ old firmware 100%', P.modeDefaultPowerW(3), 720);
+    P.setBoostCapability(true);
+    eq('S+ new firmware 80%', P.modeDefaultPowerW(3), 576);
+
     // CRC16-CCITT/FALSE reference vector.
     eq('crc16 "123456789" = 0x29B1', P.crc16(Uint8Array.from('123456789', (c) => c.charCodeAt(0))), 0x29B1);
 
@@ -41,7 +69,7 @@ const throwsMsg = (name, fn, part) => {
     const factory = P.factoryLevels();
     eq('factory modes ECO..BOOST', factory.map((l) => l.mode), [0, 1, 2, 3, 4]);
     eq('factory ECO limits', [factory[0].maxPowerW, factory[0].maxTorquePct], [360, 80]);
-    eq('factory power from battery share 50/75/100/100/100 % at 15 A x 48 V', factory.map((l) => l.maxPowerW), [360, 540, 720, 720, 720]);
+    eq('factory power from battery share 50/75/100/80/100 % at 15 A x 48 V', factory.map((l) => l.maxPowerW), [360, 540, 720, 576, 720]);
     eq('factory torque per plan', factory.map((l) => l.maxTorquePct), [80, 100, 100, 100, 100]);
     eq('factory range 50', factory.map((l) => l.range), [50, 50, 50, 50, 50]);
     eq('AUTO defaults 75 % of battery power / 100 % (15 A x 48 V -> 540 W)', [P.MODES[5].powerPct, P.modeDefaultPowerW(5), P.MODES[5].torquePct], [75, 540, 100]);
@@ -250,6 +278,17 @@ const throwsMsg = (name, fn, part) => {
     await liarClient.discover();
     const lied = await liarClient.write(1, [{ ...factory[0], assist: 80 }]);
     check('readback mismatch reported', lied.ok === false && /różni/.test(lied.text));
+
+    const boostTransport = makeTransport(setCaps(P.CAP_BOOST));
+    boostTransport.boostWrite = async () => ({ ok: true });
+    boostTransport.boostRead = async () => P.encodeBoost({ ...P.boostDefaults(), strength: 21 });
+    const boostClient = P.createModelClient(boostTransport);
+    await boostClient.discover();
+    const boostMismatch = await boostClient.writeBoost(P.boostDefaults());
+    check('Boost readback mismatch is reported', !boostMismatch.ok && /różni/.test(boostMismatch.text));
+    boostTransport.boostWrite = async () => ({ ok: false, text: 'odrzucono' });
+    const boostFailure = await boostClient.writeBoost(P.boostDefaults());
+    check('Boost write failure is reported', !boostFailure.ok);
 
     // Firmware error mapping.
     const rejecting = makeTransport(setCaps(0x7F | P.CAP_MODEL | P.CAP_MODEL_WRITABLE));

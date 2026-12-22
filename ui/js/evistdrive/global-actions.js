@@ -32,7 +32,7 @@ import {
     syncAllCompatibilityData, writeLegacyBlocks, pendingLegacyChanges, restoreLegacyDraft, LONG_WRITE_GAP_MS,
 } from './legacy-params.js';
 import {
-    readModelFromBike, restoreModelFromRead, v3ModelScope, v3Saving, writeAllLevels, writeRider, persistModel,
+    readModelFromBike, restoreModelFromRead, v3ModelScope, v3Saving, writeAllLevels, writeRider, writeBoost, persistModel,
 } from './v3-model-panel.js';
 import { restoreTuningFromRead } from './dynamics.js';
 import { writeSocFullThreshold, pendingSocFullVolts } from './limits.js';
@@ -207,6 +207,12 @@ async function performSave(mode) {
             addLog('ERR', `Everything reached the controller, but making it permanent was refused (${saved.reason}). ${leftBehind(stored, uncertain, reached)}`);
             return;
         }
+        // Boost last, so that its failure cannot stop anything else from being stored.
+        if (scope.model.boostWritable && scope.model.boostDirty && !(await writeBoost())) {
+            markUnsavedInRam();
+            addLog('ERR', 'The Boost settings were not written or not confirmed; they stay on screen. Everything else in this save was accepted as permanent.');
+            return;
+        }
         unsavedInRam = false;
         refreshUnsavedBadge();
         addLog('SAVE_REQ', 'Accepted as permanent — the controller performs the flash write at '
@@ -234,6 +240,11 @@ function describeScope(scope, mode) {
     } else skipped.push('both profile banks — never read from this bike');
     if (scope.tuning) included.push('the whole-bike ride-feel tuning');
     else skipped.push('the whole-bike ride-feel tuning — never read from this bike');
+    // The controller stores Boost by itself, so like the limits it cannot be tried out.
+    if (scope.model.boostWritable && scope.model.boostDirty) {
+        if (mode === 'permanent') included.push('V3 Boost settings (the controller stores them at standstill)');
+        else skipped.push('V3 Boost settings — the controller always stores these permanently');
+    }
     if (mode === 'permanent') {
         if (scope.legacyChanges.length) included.push(`limits, speed and system — only what you changed: ${scope.legacyChanges.join(', ')}`);
         else if (scope.legacy) skipped.push('limits, speed, motor and system settings — nothing changed');

@@ -22,6 +22,9 @@ const check = (name, ok, detail = '') => { console.log(`  ${ok ? 'PASS' : 'FAIL'
     check('missing parts named', c.missing.join() === 'ride-feel tuning,speed limit and wheel', c.missing.join());
     const old = B.parseBackup(JSON.stringify({ controller_bank: { type: 'controller_bank', data: { bank_index: 1 } }, error_ack: { type: 'error_ack', data: 'x' } }));
     check('old file still loads, one bank reported missing', !!old.events.controller_bank && !old.events.error_ack && B.backupContents(old).missing.includes('profile bank 1') && old.v3 === null);
+    check('Boost is optional: a file without it misses nothing more', !c.missing.includes('V3 Boost') && !c.present.includes('V3 Boost'));
+    const withBoost = B.parseBackup(JSON.stringify(B.buildBackup(store, { ...v3, boost: { duration: 30 } }, '2026-12-22T00:00:00Z')));
+    check('Boost kept in the file and listed', withBoost.v3.boost.duration === 30 && B.backupContents(withBoost).present.includes('V3 Boost'));
     for (const bad of ['x', '[]', '{}', '{"format":"evd-canable-backup","version":3}']) {
         let threw = false; try { B.parseBackup(bad); } catch { threw = true; }
         check(`rejected: ${bad}`, threw);

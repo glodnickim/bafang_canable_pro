@@ -27,7 +27,7 @@ export const expectsSettingsAnswer = (message) => typeof message === 'string'
 const keepEvents = (events) => Object.fromEntries(Object.entries(events || {})
     .filter(([, event]) => event && typeof event.type === 'string' && !NOT_A_SETTING.test(event.type) && !event.data?.parseError));
 
-/** v3 = { levels, rider } as read from the bike; either may be null. */
+/** v3 = { levels, rider, boost? } as read from the bike; either may be null. */
 export function buildBackup(events, v3, savedAt) {
     return { format: BACKUP_FORMAT, version: 2, savedAt, events: keepEvents(events), v3: v3 || null };
 }
@@ -57,5 +57,7 @@ export function backupContents({ events, v3 }) {
         ['V3 levels', !!v3?.levels],
         ['V3 rider', !!v3?.rider],
     ];
+    // Boost is optional: files and firmware without it are complete, so it is never "missing".
+    if (v3?.boost) parts.push(['V3 Boost', true]);
     return { present: parts.filter(([, has]) => has).map(([name]) => name), missing: parts.filter(([, has]) => !has).map(([name]) => name) };
 }

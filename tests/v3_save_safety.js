@@ -65,6 +65,62 @@ function check(name, ok) { console.log(`  ${ok ? 'PASS' : 'FAIL'} ${name}`); if 
   const x=limits(carry), y=limits(after.carry);
   check(`C03 ${from}->${to} carry=${carry}`, after.carry===carry && y[0]<=x[0] && y[1]<=x[1]);
  }
+ // ---- Boost (0x6038): same save path, never in the way of levels and rider ----
+ let caps={model:true,modelWritable:true,rider:true,persistState:0,carryV2:true};
+ let stored=P.boostDefaults(), boostMode='ok', boostSaved=true; const frames=[];
+ global.__safety.client.discover=async()=>caps;
+ global.__safety.client.write=async(first,data)=>{writes.push(4); levels.splice(first-1,data.length,...P.cloneLevels(data)); return {ok:true,generation:1};};
+ global.__safety.client.readBoost=async()=>{frames.push('R'); return {...stored,saved:boostSaved};};
+ global.__safety.client.writeBoost=async(v)=>{frames.push('W'); if(boostMode==='fail') return {ok:false,text:'odrzucono'}; if(boostMode==='mismatch') return {ok:false,text:'różni się'}; stored={...v}; return {ok:true,saved:boostSaved};};
+
+ await panel.readModelFromBike(); writes=[]; frames.length=0;
+ m.levels[0].carry += 1; m.boost.strength = 25;
+ check('no bit 20: Boost not listed', panel.pendingChanges().every(x=>!x.startsWith('Boost')));
+ check('no bit 20: levels save and no Boost frame', await panel.saveToBike() && writes.includes(4) && frames.length===0);
+ check('no bit 20: backup has no Boost', !('boost' in panel.modelForBackup()));
+ check('no bit 20: Boost in a file is refused with a reason', panel.loadModelFromBackup({boost:P.boostDefaults()}).skipped.some(x=>x.startsWith('Boost')) && !m.boostBaseline);
+
+ caps={...caps,boost:true};
+ await panel.readModelFromBike();
+ check('read gives Boost and its baseline', m.boostBaseline?.strength===20 && m.boostSaved===true && panel.pendingChanges().length===0);
+ m.boost.strength=25; frames.length=0;
+ check('change summary names the field', panel.pendingChanges().join()==='Boost: siła');
+ check('confirmed Boost save', await panel.saveToBike() && stored.strength===25 && m.saveResult.ok && panel.pendingChanges().length===0 && /Zapisano na stałe/.test(m.saveResult.text));
+
+ for(const kind of ['fail','mismatch']) {
+  boostMode=kind; const want=kind==='fail'?30:20, was=m.boostBaseline.duration; m.boost.duration=want; m.levels[0].carry += 1; writes=[]; logs.length=0;
+  const result=await panel.saveToBike();
+  check(`Boost ${kind}: edit kept, reported, not presented as saved`, !result && !m.saveResult.ok && m.boost.duration===want && m.boostBaseline.duration===was
+    && panel.pendingChanges().some(x=>x.startsWith('Boost')) && logs.some(x=>x[0]==='ERR') && !/Zapisano na stałe/.test(m.saveResult.text));
+  check(`Boost ${kind}: levels were still sent before it`, writes.includes(4));
+  boostMode='ok'; await panel.saveToBike();
+ }
+ boostSaved=false; m.boost.duration=40;
+ const realSetTimeout=global.setTimeout; global.setTimeout=(fn)=>realSetTimeout(fn,0);
+ await panel.saveToBike(); global.setTimeout=realSetTimeout;
+ check('Boost accepted but b6=0: said so, not called permanent', /jeszcze nie zapisany na stałe/.test(m.saveResult.text) && !/^Zapisano na stałe/.test(m.saveResult.text));
+ boostSaved=true;
+
+ m.boost.duration=50; frames.length=0; logs.length=0;
+ await actions.performSave('temporary');
+ check('global "this ride only" does not send Boost', !frames.includes('W') && m.boost.duration===50);
+ await actions.performSave('permanent');
+ check('global permanent save sends Boost', frames.includes('W') && stored.duration===50);
+ boostMode='fail'; m.boost.duration=60; logs.length=0; actions.markUnsavedInRam();
+ await actions.performSave('permanent');
+ check('global save: Boost failure reported, edit kept', actions.unsavedInRam && m.boost.duration===60 && logs.some(x=>x[0]==='ERR' && /Boost/.test(x[1])) && !logs.some(x=>String(x[1]).includes('Accepted as permanent')));
+ boostMode='ok';
+
+ await panel.readModelFromBike();
+ const file=panel.modelForBackup();
+ m.boost.strength=10;
+ panel.loadModelFromBackup({levels:file.levels, rider:null});
+ check('old backup without Boost does not change Boost', m.boost.strength===10);
+ check('backup with Boost restores it as an unsaved edit', panel.loadModelFromBackup({boost:{...file.boost,strength:30}}).loaded.includes('Boost') && m.boost.strength===30);
+ check('bad Boost in a file is skipped', panel.loadModelFromBackup({boost:{...file.boost,strength:99}}).skipped.length===1 && m.boost.strength===30);
+ panel.restoreModelFromRead();
+ check('undo returns to the read Boost', m.boost.strength===m.boostBaseline.strength);
+ check('effective current: min(set, limit+2, 16), else none', panel.boostCurrentA(160,15)===16 && panel.boostCurrentA(160,12)===14 && panel.boostCurrentA(150,15)===null && panel.boostCurrentA(0,15)===null && panel.boostCurrentA(160,18)===null);
  if(failures){console.error(`v3_save_safety: ${failures} failure(s)`);process.exitCode=1;}else console.log('v3_save_safety: all checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 

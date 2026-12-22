@@ -64,7 +64,7 @@ const loud = () => { console.log = realLog; };
     const capsBytes = () => {
         const c = new Uint8Array(30);
         c[0] = 0x42; c[1] = 0x56; c[2] = 2; c[3] = 2;
-        c[12] = fw.capsBits & 0xFF; c[13] = (fw.capsBits >> 8) & 0xFF;
+        c[12] = fw.capsBits & 0xFF; c[13] = (fw.capsBits >> 8) & 0xFF; c[14] = (fw.capsBits >> 16) & 0xFF;
         c[20] = fw.generation & 0xFF; c[21] = fw.generation >> 8;
         const crc = P.crc16(c, 28); c[28] = crc & 0xFF; c[29] = crc >> 8;
         return c;
@@ -91,6 +91,11 @@ const loud = () => { console.log = realLog; };
         fw.tx.push({ t: Date.now() - t0, op, cmd, data });
         if (op === 2) return; // the tool ACKs our multiframe replies
         if (fw.silent) return;
+        if (cmd === 0x6038 && op === 1) return reply(2, cmd, [...P.encodeBoost(P.boostDefaults())], 2);
+        if (cmd === 0x6038 && op === 0) {
+            if (fw.rejectBoost) return err(cmd, 3, 0);
+            return reply(2, cmd, [], 2);
+        }
         if (op === 1 && cmd === 0x6035) { sendMultiframe(0x6035, capsBytes()); return; }
         if (op === 1 && cmd === 0x6036) {
             const [obj, index, view] = data;
@@ -260,6 +265,35 @@ const loud = () => { console.log = realLog; };
         const bad = await send(`V3M_WRITE:${P.toHex(stale)}`);
         check(`CAPS ${bit15}: corrupt stale object rejected before CAN`, bad.ok === false && bad.reason === 2 && fw.tx.length === 0);
     }
+
+    fw.capsBits = P.CAP_BOOST;
+    transport = createV3ConfigTransport(canbus, { frameDelayMs: 5 });
+    send = ws(transport);
+    await send('V3M_CAPS');
+    const boostReply = await send('V3M_BOOST_READ');
+    check('Boost DLC 8 NORMAL_ACK passes parser and request manager', boostReply.ok && boostReply.hex === P.toHex(P.encodeBoost(P.boostDefaults())));
+    const boostWriteReply = await send(`V3M_BOOST_WRITE:${P.toHex(P.encodeBoost(P.boostDefaults()))}`);
+    check('Boost WRITE NORMAL_ACK', boostWriteReply.ok);
+    fw.rejectBoost = true;
+    const boostError = await send(`V3M_BOOST_WRITE:${P.toHex(P.encodeBoost(P.boostDefaults()))}`);
+    check('Boost ERROR_ACK passes parser and request manager', !boostError.ok && boostError.reason === 3);
+    fw.rejectBoost = false;
+    fw.tx.length = 0;
+    const boostBad = P.encodeBoost(P.boostDefaults()); boostBad[7] ^= 1;
+    const badCrc = await send(`V3M_BOOST_WRITE:${P.toHex(boostBad)}`);
+    check('Boost with a bad CRC sends no frame', !badCrc.ok && fw.tx.length === 0);
+
+    // Boost may not even probe CAPS implicitly: a missing capability sends nothing.
+    transport = createV3ConfigTransport(canbus, { frameDelayMs: 5 });
+    send = ws(transport);
+    fw.tx.length = 0;
+    const noBoostRead = await send('V3M_BOOST_READ');
+    const noBoostWrite = await send(`V3M_BOOST_WRITE:${P.toHex(P.encodeBoost(P.boostDefaults()))}`);
+    check('Boost without last CAPS sends no frame', !noBoostRead.ok && !noBoostWrite.ok && fw.tx.length === 0);
+    fw.capsBits = P.CAP_MODEL;
+    await send('V3M_CAPS'); fw.tx.length = 0;
+    const noBit = await send('V3M_BOOST_READ');
+    check('Boost without bit 20 sends no frame', !noBit.ok && fw.tx.length === 0);
 
     // ---- firmware without bit 8 / bit 11: nothing is written ----
     fw.capsBits = P.CAP_MODEL_EFFECTIVE; // no 8, 10, 11

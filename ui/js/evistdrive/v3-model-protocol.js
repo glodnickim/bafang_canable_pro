@@ -12,12 +12,15 @@
 //   capability bit 12 (LEAD-DEC-20261115-HOLD-FIX M3). Without bit 12 the firmware has the C1 layout
 //   (Iq_off / Iq_on, byte 7 reserved zero): this tool shows it, keeps Iq_off / Iq_on read-only and
 //   writes it back unchanged with the strength / effort-map edits.
-// Transport of the V3 config (0x6035 CAPS, 0x6036 block, 0x6037 control). No DOM and no imports,
+// Transport of the V3 config (0x6035 CAPS, 0x6036 block, 0x6037 control). No DOM; the only import
+// is the CRC-8 shared with the server (ui/boost-wire.js),
 // so the node tests load this file directly.
 //
 // The model: per HMI level (1..5) one record — a mode (ECO..AUTO), six corrections 0..100
 // (50 = the mode default) plus Max Power (W, 65000 = hardware limit) and Max Torque (% of
 // allowed Iq). Variant A: multiplier 2^((x-50)/50), so 0 -> x0.5, 50 -> x1, 100 -> x2.
+
+import '../../boost-wire.js';
 
 export const LEVEL_COUNT = 5;
 export const HW_POWER_W = 65000;
@@ -56,6 +59,34 @@ export const CAP_CARRY_V2 = 1 << 16;
 export const CAP_RIDER_STRENGTH_WIDE = 1 << 17;
 export const CAP_SOFT_MIN = 1 << 18;
 export const CAP_FULL_EFFORT_RANGE = 1 << 19;
+export const CAP_BOOST = 1 << 20;
+
+export const crc8Smbus = globalThis.evistBoostCrc8;
+export function boostDefaults() {
+    return { enabled: true, allModes: true, autoSPlus: true, duration: 60, strength: 20, currentDeciamp: 0 };
+}
+export function validateBoost(value) {
+    const errors = [];
+    if (!value || typeof value !== 'object') return ['brak ustawień Boost'];
+    for (const key of ['enabled', 'allModes', 'autoSPlus']) if (typeof value[key] !== 'boolean') errors.push(key);
+    if (!Number.isInteger(value.duration) || value.duration < 10 || value.duration > 60 || value.duration % 10) errors.push('czas');
+    if (!Number.isInteger(value.strength) || value.strength < 5 || value.strength > 30) errors.push('siła');
+    if (!Number.isInteger(value.currentDeciamp) || (value.currentDeciamp !== 0 && (value.currentDeciamp < 10 || value.currentDeciamp > 160))) errors.push('prąd');
+    return errors;
+}
+export function encodeBoost(value) {
+    const errors = validateBoost(value);
+    if (errors.length) throw new Error(`Niepoprawne ustawienia Boost: ${errors.join(', ')}`);
+    const bytes = Uint8Array.of(1, (value.enabled ? 1 : 0) | (value.allModes ? 2 : 0) | (value.autoSPlus ? 4 : 0), value.duration, value.strength, value.currentDeciamp, 0, 0, 0);
+    bytes[7] = crc8Smbus(bytes.subarray(0, 7));
+    return bytes;
+}
+export function decodeBoost(bytes) {
+    if (!bytes || bytes.length !== 8 || bytes[0] !== 1 || (bytes[1] & 0xf8) || bytes[5] !== 0 || (bytes[6] & 0xfe) || crc8Smbus(bytes.subarray(0, 7)) !== bytes[7]) throw new Error('Niepoprawny obiekt Boost');
+    const value = { enabled: !!(bytes[1] & 1), allModes: !!(bytes[1] & 2), autoSPlus: !!(bytes[1] & 4), duration: bytes[2], strength: bytes[3], currentDeciamp: bytes[4], saved: !!(bytes[6] & 1) };
+    if (validateBoost(value).length) throw new Error('Niepoprawne ustawienia Boost');
+    return value;
+}
 /** Predicted carry strength, duration and distance for the advertised firmware. */
 export function carryLimits(level, carryV2) {
     if (level.carry === 0) return { pct: 0, s: 0, m: 0 };
@@ -73,6 +104,8 @@ let legacyRange = false;
 export function setFullEffortRange(on) { fullEffortRange = !!on; }
 export function setLegacyRange(on) { legacyRange = !!on; }
 export const assistCapActive = () => assistCap;
+let boostCapability = true; // offline preview follows the newest firmware
+export function setBoostCapability(on) { boostCapability = !!on; }
 let softMinimum = true; // bit 18; factory preview = newest firmware
 export function setSoftMinimum(on) { softMinimum = !!on; }
 /** Transport declaration: one length byte > 8; the firmware staging buffer holds 90 B. */
@@ -117,7 +150,8 @@ export function setPowerSource(currentMa, voltageV) {
 }
 export function modeDefaultPowerW(modeId) {
     const mode = MODES[modeId] ?? MODES[0];
-    const w = Math.round(powerSource.currentMa * powerSource.voltageV * mode.powerPct / 100000);
+    const powerPct = mode.id === 3 && boostCapability ? 80 : mode.powerPct;
+    const w = Math.round(powerSource.currentMa * powerSource.voltageV * powerPct / 100000);
     return Math.max(1, Math.min(w, HW_POWER_W));
 }
 
@@ -709,6 +743,7 @@ export function parseCaps(bytes) {
         carryV2: (caps & CAP_CARRY_V2) !== 0,
         softMin: (caps & CAP_SOFT_MIN) !== 0,
         fullEffortRange: (caps & CAP_FULL_EFFORT_RANGE) !== 0,
+        boost: (caps & CAP_BOOST) !== 0,
     };
 }
 
@@ -810,6 +845,20 @@ export function createModelClient(transport) {
             if (!levelsEqual(mine, levels, { schemaVersion })) return { ok: false, text: 'Odczyt kontrolny różni się od wysłanych wartości.', readback: back };
             return { ok: true, generation: back.generation, schemaVersion };
         },
+        async readBoost() {
+            if (!caps?.boost) throw new Error('Firmware nie obsługuje Boost');
+            return decodeBoost(await transport.boostRead());
+        },
+        async writeBoost(value) {
+            if (!caps?.boost) return { ok: false, text: 'Firmware nie obsługuje Boost' };
+            const bytes = encodeBoost(value);
+            const result = await transport.boostWrite(bytes);
+            if (!result.ok) return failure(result);
+            const back = await this.readBoost().catch((error) => ({ error }));
+            if (back.error) return { ok: false, text: `Zapis przyjęty, ale odczyt kontrolny się nie udał: ${back.error.message}` };
+            if (toHex(encodeBoost(back)) !== toHex(bytes)) return { ok: false, text: 'Odczyt kontrolny różni się od wysłanych wartości.', readback: back };
+            return { ok: true, saved: back.saved };
+        },
         async readRider(view = VIEW.CONFIGURED) {
             if (!caps?.rider) throw new Error('Firmware nie obsługuje ustawień rowerzysty (obiekt 5)');
             return decodeRiderObject(await transport.read(buildReadRequest(0, view, OBJECT_RIDER)), { holdLayout: !!caps.riderHold });
@@ -896,6 +945,12 @@ export function createSocketTransport(socket, { timeoutMs = 12000 } = {}) {
             }
             return fromHex(reply.hex);
         },
+        async boostRead() {
+            const reply = await call('V3M_BOOST_READ');
+            if (!reply.ok || !reply.hex) throw new Error(reply.error || 'odczyt Boost nieudany');
+            return fromHex(reply.hex);
+        },
+        async boostWrite(bytes) { return failed(await call(`V3M_BOOST_WRITE:${toHex(bytes)}`)); },
         async write(object) { return failed(await call(`V3M_WRITE:${toHex(object)}`)); },
         async control(request) {
             const gen = request[2] | (request[3] << 8);

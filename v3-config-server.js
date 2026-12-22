@@ -25,7 +25,10 @@
 "use strict";
 
 const { CanOperation, DeviceNetworkId } = require('./bafang-constants');
+const crc8Smbus = require('./ui/boost-wire');
 
+const CMD_BOOST = { canCommandCode: 0x60, canCommandSubCode: 0x38 };
+const CAP_BOOST = 1 << 20;
 const CMD_CAPS = { canCommandCode: 0x60, canCommandSubCode: 0x35 };
 const CMD_BLOCK = { canCommandCode: 0x60, canCommandSubCode: 0x36 };
 const CMD_CONTROL = { canCommandCode: 0x60, canCommandSubCode: 0x37 };
@@ -123,6 +126,24 @@ function createV3ConfigTransport(canbus, {
 
         caps() { return exclusive(() => notConnected() || readCapsNow()); },
 
+        boostRead() {
+            return exclusive(async () => {
+                const off = notConnected(); if (off) return off;
+                if (lastCaps === null || !(lastCaps & CAP_BOOST)) return refused('brak obsługi Boost w ostatnim CAPS');
+                const res = await withTimeout(requests.readParameter(canbus, rm(), TARGET, CMD_BOOST, null), readTimeoutMs);
+                if (res?.success && res.responseData?.length === 8) return { ok: true, hex: toHex(res.responseData) };
+                return res?.success ? { ok: false, error: 'niepoprawna długość Boost' } : ackResult(res);
+            });
+        },
+        boostWrite(bytes) {
+            return exclusive(async () => {
+                const off = notConnected(); if (off) return off;
+                if (lastCaps === null || !(lastCaps & CAP_BOOST)) return refused('brak obsługi Boost w ostatnim CAPS');
+                const data = Array.from(bytes);
+                if (data.length !== 8 || !data.every((b) => Number.isInteger(b) && b >= 0 && b <= 255) || data[0] !== 1 || (data[1] & 0xf8) || data[2] < 10 || data[2] > 60 || data[2] % 10 || data[3] < 5 || data[3] > 30 || (data[4] !== 0 && (data[4] < 10 || data[4] > 160)) || data[5] !== 0 || data[6] !== 0 || data[7] !== crc8Smbus(data.slice(0, 7))) return { ok: false, error: 'niepoprawne ustawienia Boost' };
+                return ackResult(await withTimeout(requests.writeShortParameter(canbus, rm(), TARGET, CMD_BOOST, data), replyTimeoutMs));
+            });
+        },
         read(objectId, index, view) {
             return exclusive(async () => {
                 const off = notConnected(); if (off) return off;
@@ -210,6 +231,8 @@ function parseV3mCommand(message) {
     const [cmd, ...args] = body.split(':');
     const ints = args.map((a) => (/^\d+$/.test(a) ? Number(a) : NaN));
     switch (cmd) {
+        case 'V3M_BOOST_READ': return args.length === 0 ? { id, cmd } : { id, cmd, error: 'V3M_BOOST_READ nie ma argumentów' };
+        case 'V3M_BOOST_WRITE': return args.length === 1 && /^[0-9a-fA-F]{16}$/.test(args[0]) ? { id, cmd, bytes: Uint8Array.from(Buffer.from(args[0], 'hex')) } : { id, cmd, error: 'użyj V3M_BOOST_WRITE:<16 hex>' };
         case 'V3M_CAPS': return args.length === 0 ? { id, cmd } : { id, cmd, error: 'V3M_CAPS nie ma argumentów' };
         case 'V3M_READ':
             return args.length === 3 && ints.every(Number.isInteger)
@@ -239,6 +262,8 @@ async function handleV3mMessage(transport, message, send) {
     let result;
     try {
         switch (parsed.cmd) {
+            case 'V3M_BOOST_READ': result = await transport.boostRead(); break;
+            case 'V3M_BOOST_WRITE': result = await transport.boostWrite(parsed.bytes); break;
             case 'V3M_CAPS': result = await transport.caps(); break;
             case 'V3M_READ': result = await transport.read(parsed.objectId, parsed.index, parsed.view); break;
             case 'V3M_WRITE': result = await transport.write(parsed.bytes); break;

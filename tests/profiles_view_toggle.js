@@ -162,6 +162,10 @@ mod.registerHooks({
     const banner = byId('evdV3Banner');
     check('not connected: compact banner', !!banner && /Read from bike/.test(banner.textContent));
     check('cards show "podgląd fabryczny"', root.all((n) => n.classList.contains('evd-v3-tag')).filter((n) => n.textContent === 'podgląd fabryczny').length === 5);
+    const boostEmpty = byId('evdV3Boost');
+    check('Boost visible before read, its settings disabled',
+        ['evdV3BoostEnabled', 'evdV3BoostDuration', 'evdV3BoostModes', 'evdV3BoostStrength'].every((id) => byId(id)?.disabled)
+        && !!boostEmpty && !byId('evdV3BoostLevel').disabled);
     check('cards marked as preview', root.all((n) => n.classList.contains('is-preview') && n.classList.contains('evd-v3-card')).length === 5);
     const pressureEmpty = byId('evdV3Pressure');
     const pInputs = pressureEmpty.all((n) => n.tagName === 'INPUT');
