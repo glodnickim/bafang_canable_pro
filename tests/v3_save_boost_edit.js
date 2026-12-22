@@ -59,7 +59,12 @@ global.Option = class extends Node { constructor(text, value) { super('option');
 global.localStorage = { getItem: () => null, setItem() {} };
 
 const logs = [];
-global.__boost = { state: { isCanConnected: true }, socket: { readyState: 1, addEventListener() {} }, logs };
+const listeners = [];
+const socket = { readyState: 1, addEventListener(type, fn) { if (type === 'message') listeners.push(fn); }, send() {} };
+global.__boost = { state: { isCanConnected: true }, socket, logs };
+const server = (data) => listeners.forEach((fn) => fn({ data }));
+const unplug = () => { global.__boost.state.isCanConnected = false; server('CAN_DEVICE_STATUS:DISCONNECTED'); };
+const replug = () => { global.__boost.state.isCanConnected = true; server('CAN_DEVICE_STATUS:CONNECTED'); };
 const stub = (text) => `data:text/javascript,${encodeURIComponent(text)}`;
 const STUBS = {
     '../shared.js': `export const socket = globalThis.__boost.socket, state = globalThis.__boost.state;
@@ -67,7 +72,7 @@ const STUBS = {
         export function helpBadge() { return document.createElement('button'); }`,
     './common.js': `export const el = (id) => document.getElementById(id), socketReady = () => true, markReadNeeded = () => {};
         export const writeBankAndWait = async () => ({ ok: true }), writeTuningAndWait = async () => ({ ok: true });
-        export const saveToFlashAndWait = async () => ({ ok: true }), readBankAndWait = async () => ({ ok: true });`,
+        export const saveToFlashAndWait = async () => { globalThis.__boost.flash?.(); return { ok: true }; }, readBankAndWait = async () => ({ ok: true });`,
     './legacy-params.js': 'export const syncAllCompatibilityData = async () => {}, writeLegacyBlocks = async () => ({ ok: true, written: [], uncertain: [] }), pendingLegacyChanges = () => [], restoreLegacyDraft = () => {}, LONG_WRITE_GAP_MS = 0;',
     './dynamics.js': 'export const restoreTuningFromRead = () => {};',
     './limits.js': 'export const writeSocFullThreshold = () => null, pendingSocFullVolts = () => null;',
@@ -94,20 +99,22 @@ mod.registerHooks({
     const actions = await load('global-actions.js');
     const m = panel.testModel;
 
+    let bikeRider;
     let stored, saved, levels = P.factoryLevels(), hooks = {}, caps;
     const hook = async (name) => { const fn = hooks[name]; if (fn) await fn(); };
     const client = () => ({
         discover: async () => { await hook('discover'); return caps; },
         read: async () => ({ levels: P.cloneLevels(levels), generation: 1, rangeKnown: true }),
-        readRider: async () => ({ rider: P.factoryRider(), generation: 1 }),
+        readRider: async () => ({ rider: { ...bikeRider }, generation: 1 }),
         readBoost: async () => { await hook('readBoost'); return { ...stored, saved }; },
         write: async (first, data) => { await hook('write'); levels.splice(first - 1, data.length, ...P.cloneLevels(data)); return { ok: true, generation: 1 }; },
-        writeRider: async () => ({ ok: true, generation: 1 }),
+        writeRider: async (value) => { await hook('writeRider'); bikeRider = { ...value }; return { ok: true, generation: 1 }; },
         writeBoost: async (value) => { stored = { ...value }; await hook('writeBoost'); return { ok: true, saved }; },
         persist: async () => { await hook('persist'); return { ok: !hooks.refusePersist, text: 'odmowa' }; },
     });
     const reset = async () => {
-        stored = P.boostDefaults(); saved = true; levels = P.factoryLevels(); hooks = {};
+        stored = P.boostDefaults(); saved = true; levels = P.factoryLevels(); bikeRider = P.factoryRider(); hooks = {};
+        replug(); panel.setProfilesView('advanced');
         caps = { model: true, modelWritable: true, rider: true, persistState: 0, carryV2: true, boost: true };
         global.__boost.client = m.client = client();
         await panel.readModelFromBike();
@@ -176,6 +183,114 @@ mod.registerHooks({
     hooks.write = () => move(30);
     await actions.performSave('permanent');
     assert.ok(stored.strength === 25 && m.boost.strength === 30 && actions.unsavedInRam, 'snapshot at Send');
+
+    // ---- every Boost field: greyed while written, and its edit survives the read-back --------
+    const control = (id, value, type = 'change') => {
+        const x = byId(id);
+        if (typeof value === 'boolean') x.checked = value; else x.value = String(value);
+        x.dispatch(type);
+    };
+    for (const [id, value, key, expected] of [['evdV3BoostDuration', 40, 'duration', 40], ['evdV3BoostModes', 'b', 'allModes', false],
+        ['evdV3BoostSameCurrent', false, 'currentDeciamp', null], ['evdV3BoostCurrent', 12, 'currentDeciamp', 120]]) {
+        await reset(); m.boost.currentDeciamp = 100; m.boostBaseline.currentDeciamp = 100; stored.currentDeciamp = 100; panel.renderPanel(); move(25);
+        let disabled;
+        hooks.writeBoost = () => {
+            disabled = ['evdV3BoostCurrent', 'evdV3BoostSameCurrent', 'evdV3BoostAuto', id].map((x) => byId(x).disabled);
+            control(id, value);
+        };
+        assert.equal(await panel.saveToBike(), false, id);
+        assert.deepEqual(disabled, [true, true, true, true], `${id}: greyed`);
+        if (expected !== null) assert.equal(m.boost[key], expected, `${id}: edit kept`);
+        else assert.notEqual(m.boost[key], 100, `${id}: edit kept`);
+        assert.ok(unsavedBoost(), id);
+    }
+
+    // ---- levels and rider edited during a save (they stay editable) ---------------------------
+    const assist = () => control('evdV3-0-assist', 110, 'input');
+    const effort = () => control('evdV3RiderStrength', 20, 'input');
+    const screen = () => [m.levels[0].assist, m.rider.riderStrengthX10kg];
+    const pending = () => panel.pendingChanges().join(' ');
+    const edits = async (during) => { await reset(); hooks[during] = () => { assist(); effort(); }; };
+    await reset(); const [wasAssist, wasEffort] = screen(); assist(); effort(); const wanted = screen();
+    assert.ok(wanted[0] !== wasAssist && wanted[1] !== wasEffort, 'the controls edit the model');
+    const stillPending = (name) => {
+        assert.deepEqual(screen(), wanted, `${name}: on screen`);
+        assert.match(pending(), /P1:/, name);
+        assert.match(pending(), /Twoja siła/, name);
+    };
+    // Boost-only save.
+    await edits('writeBoost'); move(25);
+    assert.equal(await panel.saveToBike(), false);
+    stillPending('Boost-only save');
+    assert.match(m.saveResult.text, /nie została wysłana \(poziomy, rowerzysta\)/);
+    // Levels and rider in the save: sent as pressed, the later edit is not taken for stored.
+    for (const during of ['write', 'writeRider', 'persist']) {
+        await edits(during); m.levels[0].carry += 1; m.rider.iqMinLow += 1;
+        assert.equal(await panel.saveToBike(), false, during);
+        stillPending(`levels and rider, edit during ${during}`);
+        // The bike got what was pressed, so this is not a failed save.
+        assert.match(m.saveResult.text, /nie została wysłana \(poziomy, rowerzysta\)/, during);
+        assert.equal(levels[0].assist, wasAssist, `${during}: not sent`);
+        assert.equal(m.baseline[0].assist, wasAssist, `${during}: baseline is the bike`);
+        assert.equal(m.riderBaseline.riderStrengthX10kg, wasEffort, during);
+    }
+    // ... and when that save fails.
+    await edits('writeBoost'); m.levels[0].carry += 1; m.rider.iqMinLow += 1; move(25);
+    hooks.readBoost = () => { if (stored.strength === 25) throw new Error('timeout'); };
+    assert.equal(await panel.saveToBike(), false);
+    stillPending('failed save');
+
+    // Global save: edits of parts that were clean when Send was pressed.
+    const claimed = () => logs.some((x) => /Accepted as permanent/.test(x[1]));
+    for (const [name, during, prepare] of [['levels-only, Boost edited', 'write', () => { m.levels[1].carry += 1; }],
+        ['Boost only, levels and rider edited', 'writeBoost', () => move(25)]]) {
+        await reset(); prepare();
+        hooks[during] = () => { if (during === 'write') move(30); else { assist(); effort(); } };
+        await actions.performSave('permanent');
+        assert.ok(!claimed() && actions.unsavedInRam && panel.pendingChanges().length > 0, name);
+        assert.ok(logs.some((x) => /nie została wysłana/.test(x[1])), name);
+    }
+
+    // ---- an answer of the old connection confirms nothing -----------------------------------
+    for (const back of [false, true]) {
+        const drop = () => { unplug(); if (back) replug(); };
+        await reset(); saved = false; await panel.readModelFromBike();
+        hooks.readBoost = () => { saved = true; drop(); };
+        assert.equal(await panel.awaitBoostStored(), false);
+        assert.equal(m.boostSaved, false, 'late answer ignored');
+        for (const during of ['writeBoost', 'write', 'writeRider']) {
+            await reset(); move(25); m.levels[0].carry += 1; m.rider.iqMinLow += 1;
+            hooks[during] = drop;
+            await actions.performSave('permanent');
+            assert.ok(!claimed() && actions.unsavedInRam, `global, lost during ${during}`);
+        }
+        await reset(); m.levels[0].carry += 1;
+        hooks.persist = () => { hooks.discover = drop; };
+        assert.equal(await panel.saveToBike(), false, 'lost during the flash wait');
+    }
+    // Lost at the last step of the global save, after every write was confirmed.
+    await reset(); m.levels[0].carry += 1;
+    global.__boost.flash = unplug;
+    await actions.performSave('permanent');
+    global.__boost.flash = null;
+    assert.ok(!claimed() && actions.unsavedInRam, 'global, lost at the flash request');
+    // Lost before the read: nothing is asked any more.
+    await reset(); saved = false; await panel.readModelFromBike();
+    let asked = 0;
+    hooks.readBoost = () => { asked++; };
+    const waiting = panel.awaitBoostStored();
+    unplug(); replug();
+    assert.equal(await waiting, false);
+    assert.equal(asked, 0, 'no read for a connection that is gone');
+
+    // The transport drops what still waits when the adapter goes.
+    const dropped = P.createSocketTransport(socket);
+    const write = dropped.boostWrite(new Uint8Array(8));
+    const read = dropped.boostRead();
+    unplug(); replug();
+    assert.equal((await write).ok, false);
+    await assert.rejects(read, /przerwane/);
+    assert.equal(P.v3AnswerPending(), false);
 
     // ---- F5: one real-time limit ----------------------------------------------------------
     const realTimeout = global.setTimeout, realClear = global.clearTimeout, realNow = performance.now.bind(performance);

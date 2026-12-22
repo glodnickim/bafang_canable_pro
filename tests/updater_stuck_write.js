@@ -7,14 +7,15 @@ const { EventEmitter } = require('node:events');
 const utils = require('../utils');
 const source = fs.readFileSync(require.resolve('../fw-updater'), 'utf8');
 
-function rig({ mode = 'CONTROLER', reset = true } = {}) {
+function rig({ mode = 'CONTROLER', reset = true, throttle = 0 } = {}) {
     let now = 1000;
     const timers = [];
     const schedule = (ms, fn) => { const timer = { at: now + ms, fn }; timers.push(timer); return timer; };
+    const late = (ms, fn) => schedule(Math.max(ms, throttle), fn); // a throttled page
     const context = {
         module: { exports: {} }, process, Buffer, DataView, ArrayBuffer, console, setImmediate,
         performance: { now: () => now }, Date: class extends Date { static now() { return now; } },
-        setTimeout: (fn, ms) => schedule(ms, fn),
+        setTimeout: (fn, ms) => late(ms, fn),
         clearTimeout: timer => { const i = timers.indexOf(timer); if (i >= 0) timers.splice(i, 1); },
         require: name => name === './utils' ? {
             ...utils, setupLogger: async () => () => {},
@@ -147,6 +148,28 @@ async function main() {
     assert.ok(other.state.logs.some(x => /Device reported an error/.test(x.message)), 'the other failure came first');
     assert.match(other.state.ws.at(-1), /Unplug the CANable/);
     assert.equal(other.state.resets, 1);
+
+    // The 5 s are clock time: a late timer acts on its first run, not after eleven of them.
+    for (const throttle of [3000, 60000]) {
+        const r = rig({ throttle });
+        r.state.hang = id => id.endsWith('5116008');
+        assert.equal((await r.run()).result, false);
+        const waited = r.state.logs.find(x => unplug.test(x.message)).at - r.state.hung.at;
+        assert.ok(waited >= 5000 && waited <= Math.max(9000, throttle + 1000), `timers every ${throttle} ms: ${waited}`);
+    }
+
+    // With retries enabled, no new attempt starts behind a frame that still hangs.
+    for (const reset of [true, false]) {
+        const r = rig({ reset });
+        r.state.hang = id => id.endsWith('5FF3005');
+        r.state.refuse = true;
+        const updater = r.create();
+        updater.maxUpdateAttempts = 2;
+        assert.equal((await r.run(updater)).result, false);
+        assert.equal(r.state.resets, 1);
+        assert.ok(!r.state.logs.some(x => /Retrying whole update/.test(x.message)), 'no second attempt');
+        assert.match(r.state.ws.at(-1), /Unplug the CANable/);
+    }
 
     // Slow but finishing writes are not a fault.
     const slow = rig();

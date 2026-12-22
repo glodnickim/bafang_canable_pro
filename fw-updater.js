@@ -15,6 +15,7 @@ const HMI_RESTART_WAIT_MS = 15000;
 // repeats 0x3202 every 100 ms and a sent frame is normally confirmed within a few ms.
 const NODE_LOST_MS = 500;
 const HOLD_TAIL_MS = 1000;
+const LOOP_STALL_MS = 1000; // a pass this late means the program was paused: only #01 after it
 const RELEASE_WAIT_MS = 120000;
 const RELEASE_AFTER_POWER_MS = 10000;
 const MOTOR_ENTRY_SEND_TIMEOUT_MS = 300;
@@ -23,6 +24,7 @@ const MOTOR_ENTRY_DRAIN_TIMEOUT_MS = 500;
 const USB_WRITE_TIMEOUT_MS = 5000;
 const USB_WATCH_TICK_MS = 500; // one shared timer: a timer per chunk would slow the data phase
 const STUCK_WRITE_ERROR = 'The adapter did not finish sending a frame within 5 s, so the update was stopped. Unplug the CANable adapter from USB, plug it in again, then start the update again.';
+const monotonic = () => (typeof performance === 'object' ? performance : Date).now();
 const MOTOR_ENTRY_TIMEOUT_ERROR = 'The adapter did not confirm sending the motor bootloader request. Unplug the CANable adapter from USB, which discards anything it still holds, plug it in again, then retry. To enter manually, switch the bike off and on during step 1.';
 
 async function boundedWait(promise, ms) {
@@ -469,7 +471,7 @@ class FwUpdater {
     // however long ago we stopped waiting. limitMs null: the caller has its own limit.
     writeFrame(fullId, data, limitMs = USB_WRITE_TIMEOUT_MS) {
         const raw = Promise.resolve(this.canbus.sendRawFrame(fullId, data));
-        const write = { raw, done: null, gen: this._attemptGen, ticksLeft: 0, expire: null };
+        const write = { raw, done: null, gen: this._attemptGen, deadline: 0, ticksLeft: 0, expire: null };
         this.pendingWrites.add(write);
         if (limitMs === null) {
             const settled = () => this.pendingWrites.delete(write);
@@ -478,7 +480,9 @@ class FwUpdater {
         }
         write.done = new Promise((resolve, reject) => {
             write.expire = reject;
-            write.ticksLeft = Math.ceil(limitMs / USB_WATCH_TICK_MS) + 1; // the first tick may be due at once
+            write.deadline = monotonic() + limitMs; // a late timer must not add to the limit
+            // Ticks are at least this far apart, so this count can never end a write early.
+            write.ticksLeft = Math.ceil(limitMs / USB_WATCH_TICK_MS) + 1;
             raw.then(value => { this.pendingWrites.delete(write); resolve(value); },
                 error => { this.pendingWrites.delete(write); reject(error); });
         });
@@ -492,7 +496,7 @@ class FwUpdater {
             let waiting = false;
             for (const write of this.pendingWrites) {
                 if (!write.expire) continue;
-                if (--write.ticksLeft > 0) { waiting = true; continue; }
+                if (monotonic() < write.deadline && --write.ticksLeft > 0) { waiting = true; continue; }
                 const expire = write.expire;
                 write.expire = null;
                 // A write of an earlier attempt only fails its own caller.
@@ -1147,7 +1151,16 @@ class FwUpdater {
         const end = until + HOLD_TAIL_MS;
         let write = null;
         let lost = null; // what was seen when the power or the motor went away
+        let pass = now();
         for (;;) {
+            // A paused page or computer may have let a restarting motor hear #00 and nothing after
+            // it. From here on this is handled as a lost bus: #01 only.
+            if (now() - pass > LOOP_STALL_MS && !this.holdBusLost) {
+                this.holdBusLost = true;
+                lost = { motorFrames: this.controllerFrames, hmiFrames: this.hmiFrames, giveUpAt: now() + RELEASE_WAIT_MS, told: true };
+                this.logMessage('The program was paused during the end of the update. From now on the motor is only told to start. If the bike has no assist afterwards, switch it off and on.', 'INFO');
+            }
+            pass = now();
             if (this.holdSentAt !== null && now() - this.holdSentAt > NODE_LOST_MS) this.holdBusLost = true;
             if (!lost && (this.holdBusLost || (motorSending && motorQuiet()))) {
                 lost = { motorFrames: this.controllerFrames, hmiFrames: this.hmiFrames, giveUpAt: now() + RELEASE_WAIT_MS, told: false };
@@ -1415,6 +1428,16 @@ class FwUpdater {
                     // Let the device drop out of update mode before starting over.
                     this.end = true;   // stop the progress emitter and the frame handler
                     await delay(5000);
+                    // No new attempt behind a frame that still hangs: reset the adapter, which
+                    // drops it. A reset closes the link, and then there is nothing to retry on.
+                    if (this.pendingWrites.size) {
+                        await this.fenceAdapter();
+                        if (!this.canbus.isConnected()) {
+                            failureReason = STUCK_WRITE_ERROR;
+                            this.logMessage(STUCK_WRITE_ERROR, 'ERROR');
+                            break;
+                        }
+                    }
                 }
             }
             if (!succeeded) {

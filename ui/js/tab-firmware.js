@@ -13,6 +13,14 @@ fwUpdateElements.fileInput.onchange = () => {
     updateWriteControlsGating();
 };
 
+// Closing or reloading the page would end an update in the middle (WebUSB) or hide it (server).
+const keepPage = (event) => { event.preventDefault(); event.returnValue = ''; };
+const guardPage = (on) => window[on ? 'addEventListener' : 'removeEventListener']('beforeunload', keepPage);
+socket.addEventListener('message', (event) => {
+    if (typeof event.data === 'string' && event.data.startsWith('FW_UPDATE_END')) guardPage(false);
+});
+socket.addEventListener('close', () => guardPage(false));
+
 fwUpdateElements.startButton.onclick = () => {
     if (!state.isCanConnected) {
         addLog('ERR', 'Cannot start the firmware update: the CANable adapter is not connected.');
@@ -28,6 +36,7 @@ fwUpdateElements.startButton.onclick = () => {
     reader.onload = function (e) {
         const base64Content = e.target.result.split(',')[1];
         socket.send(`FW_UPDATE_START:${fwUpdateElements.modeSelect.value}:${fwUpdateElements.windowInput.value}:${base64Content}`);
+        guardPage(true);
         updateFwUpdateProgress(0);
     };
     reader.readAsDataURL(file);

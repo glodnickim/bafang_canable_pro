@@ -12,7 +12,10 @@
 - Na końcu wgrywania program prosi, żeby jeszcze nie wyłączać roweru (ok. 35 s).
 - Odłączenie adaptera już po przyjęciu pliku nie jest zgłaszane jako nieudane wgranie.
 - Gdy USB przestaje wysyłać ramki w trakcie wgrywania (silnika lub wyświetlacza), program po 5 s przerywa i prosi: odłącz adapter od USB, podłącz i zacznij wgrywanie od nowa. Wcześniej mógł czekać bez końca.
-- W czasie zapisu pola Boost są wyszarzone. Zmiana, która mimo to powstanie w trakcie zapisu, zostaje na ekranie jako niezapisana.
+- W czasie zapisu pola Boost są wyszarzone. Zmiana poziomów, rowerzysty lub Boost zrobiona w trakcie zapisu zostaje na ekranie jako niezapisana i nie jest zgłaszana jako zapisana.
+- Odpowiedź sterownika, która przyjdzie po rozłączeniu adaptera, niczego już nie potwierdza.
+- W trakcie wgrywania strona pyta przed zamknięciem lub odświeżeniem.
+- Gdy program zostanie wstrzymany w końcówce wgrywania wyświetlacza, po wznowieniu tylko każe silnikowi ruszyć. Jeśli potem rower nie ma wspomagania, wyłącz go i włącz.
 - „20 s” czekania na zapis w sterowniku to teraz prawdziwe 20 sekund (wcześniej bez odpowiedzi nawet kilka minut).
 
 ## v1.0.36

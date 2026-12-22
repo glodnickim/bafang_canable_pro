@@ -23,13 +23,14 @@ class Bootloader {
 }
 
 // motor: 'evd' always sends; 'factory' is silent while it hears #00; 'none'; 'dead' stopped before this phase.
-async function scenario({ offAt = null, offMs = 2500, resetOnly = false, motor = 'evd', gap = null, echoStall = null, holdMs = 34000, throwAt = null, unplugAt = null, never = false }) {
+async function scenario({ offAt = null, offMs = 2500, resetOnly = false, motor = 'evd', gap = null, echoStall = null, holdMs = 34000, throwAt = null, unplugAt = null, never = false, pause = null }) {
     let now = 100000;
     const start = now;
     let connected = true;
     const bus = new EventEmitter();
     bus.isConnected = () => connected;
     const queue = [], wire = [];
+    let paused = false;
     let powered = true, boot = null, hmiAt = null, blocked = null, heard = null, lateEcho = false;
     const receive = (id, dlc) => bus.emit('raw_frame_received', { can_id: id, can_dlc: dlc, data: new DataView(new ArrayBuffer(dlc)) });
     const deliver = data => {
@@ -58,7 +59,11 @@ async function scenario({ offAt = null, offMs = 2500, resetOnly = false, motor =
     };
     const context = { module: { exports: {} }, process, Buffer, console, setTimeout, clearTimeout,
         performance: { now: () => now }, Date: class extends Date { static now() { return now; } },
-        require: name => name === './utils' ? { ...utils, delay: async ms => { for (let i = 0; i < ms; i++) step(); await null; await null; await null; await null; } } : require(name) };
+        require: name => name === './utils' ? { ...utils, delay: async ms => {
+            // pause [at, length, every]: from 'at' one pass (or every pass) takes 'length' ms.
+            let wait = ms;
+            if (pause && now - start >= pause[0] && (pause[2] || !paused)) { paused = true; wait = pause[1]; }
+            for (let i = 0; i < wait; i++) step(); await null; await null; await null; await null; } } : require(name) };
     vm.runInNewContext(fs.readFileSync(require.resolve('../fw-updater'), 'utf8'), context);
     let pendingWrites = 0, peakWrites = 0;
     bus.sendRawFrame = async (id, data) => {
@@ -133,6 +138,16 @@ async function main() {
     // The motor never answers after the power is back: finish, then give the battery advice.
     const mute = await scenario({ motor: 'dead', offAt: 35000, offMs: 2500 });
     assert.ok(mute.took > 42000 && mute.took < 80000, `ends without an answer: ${mute.took}`);
+    // A paused page: after it, only #01 - a restart from then on cannot be held.
+    const slept = await scenario({ pause: [10000, 5000] });
+    assert.ok(slept.said('The program was paused') && !slept.said('lost power'));
+    assert.ok(slept.wire.filter(x => x.at > 15100).length > 0 && slept.wire.filter(x => x.at > 15100).every(x => x.data === '01'));
+    const hiccup = await scenario({ pause: [10000, 900] });
+    assert.ok(!hiccup.said('paused') && hiccup.wire.slice(1).filter(x => x.at < 34000).every(x => x.data === '00'));
+    // Timers held back to one pass a minute, and the bike loses power just as the page wakes.
+    const throttled = await scenario({ pause: [14000, 60000, true], offAt: 73900, offMs: 300 });
+    assert.ok(throttled.boot && throttled.boot.started, 'motor released despite throttled timers');
+
     console.log('HMI update end: motor release tests passed');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

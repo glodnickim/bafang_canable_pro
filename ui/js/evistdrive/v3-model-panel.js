@@ -73,8 +73,8 @@ const model = {
     boostBaseline: null,
     boostSaved: null, // b6 bit 0 of the last read: stored permanently by the controller
     boostPending: false, // our own accepted write that the controller has not reported as stored yet
-    boostRevision: 0, // counts edits of Boost on screen
-    boostSave: null, // while a save runs: { values, revision, locked }
+    revision: { levels: 0, rider: 0, boost: 0 }, // counts edits on screen
+    save: null, // while a save runs: { values, revision, epoch, locked }
     boostLevel: 4, // index of the level in the Boost W preview
     generation: null,
     client: null,
@@ -472,6 +472,7 @@ function refreshWarnings(index) {
 }
 
 function markEdited(index) {
+    model.revision.levels++;
     el(`evdV3Card-${index}`)?.classList.add('is-edited');
     model.saveResult = null;
     markUnsavedInRam();
@@ -907,29 +908,42 @@ function refreshBoostState() {
 }
 
 function boostEdited() {
-    model.boostRevision++;
+    model.revision.boost++;
     model.saveResult = null;
     markUnsavedInRam();
     refreshBoostState();
 }
 
-/** A save takes its own copy of Boost; lock greys the fields while it writes them. */
-export function beginBoostSave(lock) {
-    model.boostSave = { values: { ...model.boost }, revision: model.boostRevision, locked: !!lock };
-    if (lock) renderPanel();
-    return model.boostSave;
+/** A save takes its own copy of the screen; lockBoost greys Boost while it writes it. */
+export function beginModelSave(lockBoost) {
+    model.save = {
+        values: { levels: P.cloneLevels(model.levels), rider: { ...model.rider }, boost: { ...model.boost } },
+        revision: { ...model.revision }, epoch: connectionEpoch, locked: !!lockBoost,
+    };
+    if (lockBoost) renderPanel();
+    return model.save;
 }
-export function endBoostSave() {
-    const locked = model.boostSave?.locked;
-    model.boostSave = null;
+export function endModelSave() {
+    const locked = model.save?.locked;
+    model.save = null;
     if (locked) renderPanel();
 }
-const editedSince = (save) => !!save && model.boostRevision !== save.revision;
-/** differs: the controller does not hold what was sent. late: an edit made meanwhile is unsaved. */
-export function boostSaveOutcome(save) {
-    return { differs: !model.boostBaseline || !boostEqual(model.boostBaseline, save.values), late: editedSince(save) && boostDirty() };
+const editedSince = (save, part) => !!save && model.revision[part] !== save.revision[part];
+const connectionLost = (epoch) => epoch !== connectionEpoch || !state.isCanConnected;
+const PARTS = Object.freeze({
+    levels: ['poziomy', () => !!model.baseline && !P.levelsEqual(model.levels, model.baseline)],
+    rider: ['rowerzysta', () => !!model.riderBaseline && riderDirty()],
+    boost: ['Boost', () => boostDirty()],
+});
+/** late: parts edited meanwhile that the bike does not have. lost: the connection changed. */
+export function saveOutcome(save) {
+    return {
+        late: Object.keys(PARTS).filter((part) => editedSince(save, part) && PARTS[part][1]()).map((part) => PARTS[part][0]),
+        lost: connectionLost(save.epoch),
+        boostDiffers: !model.boostBaseline || !boostEqual(model.boostBaseline, save.values.boost),
+    };
 }
-const BOOST_LATE_TEXT = 'Zmiana Boost zrobiona w trakcie zapisu nie została wysłana — zapisz jeszcze raz.';
+const lateText = (parts) => `Zmiana zrobiona w trakcie zapisu nie została wysłana (${parts.join(', ')}) — zapisz jeszcze raz.`;
 
 function boostSection() {
     const box = section('boost', 'Boost', { id: 'evdV3Boost', className: 'evd-v3-rider' });
@@ -992,7 +1006,7 @@ function boostSection() {
         { id: 'evdV3BoostFactory', disabled: !read, title: 'Ustawia wartości domyślne tylko na ekranie.' }));
     if (!read) {
         lockPreview(grid, model.caps && !supported ? 'Ten firmware nie obsługuje Boost — podgląd.' : 'podgląd fabryczny — odczytaj ustawienia z roweru.');
-    } else if (model.boostSave?.locked) {
+    } else if (model.save?.locked) {
         lockPreview(grid, 'Trwa zapis — Boost można zmieniać po jego zakończeniu.');
         lockPreview(actions, '');
     }
@@ -1156,6 +1170,7 @@ function refreshRiderState() {
 }
 
 function riderEdited() {
+    model.revision.rider++;
     P.setLegacyRange(model.rider?.legacyRange === true);
     model.saveResult = null;
     markUnsavedInRam();
@@ -1435,7 +1450,7 @@ export async function saveToBike() {
     const boostChanged = boostDirty();
     if (boostChanged) errors.push(...P.validateBoost(model.boost));
     let persisted = false;
-    let boostSave = null;
+    let save = null;
     const step = (text) => { model.saving = text; refreshSaveBar(); };
     // All or nothing (Lead decision after review 4): unless EVERY part of this save is confirmed
     // (writes, persistence, every readback), all edited values go back on screen and every
@@ -1447,19 +1462,18 @@ export async function saveToBike() {
         pressure: model.pressureBaseline,
         boost: model.boostBaseline ? { ...model.boostBaseline } : null,
     };
-    // The user's edit (the readback overwrites the screen with the bike's values).
-    const edited = { levels: P.cloneLevels(model.levels), rider: { ...model.rider }, boost: { ...model.boost } };
     const NAMES = { levels: 'poziomy', rider: 'rowerzysta', pressure: 'progi nacisku', boost: 'Boost' };
     const planned = [levelsChanged && 'levels', riderChanged && 'rider', pressureChanged && 'pressure', boostChanged && 'boost'].filter(Boolean);
     const sent = [];
     let sentBank = null;
     const giveUp = (why) => {
-        if (levelsChanged) { model.levels = P.cloneLevels(edited.levels); model.baseline = before.levels; }
-        if (riderChanged) { model.rider = { ...edited.rider }; model.riderBaseline = before.rider; }
+        // A part edited during the save keeps the newer screen; its baseline keeps what the bike has.
+        const newer = (part, same) => editedSince(save, part) && !same(model[part], save.values[part]);
+        if (levelsChanged && !newer('levels', P.levelsEqual)) { model.levels = P.cloneLevels(save.values.levels); model.baseline = before.levels; }
+        if (riderChanged && !newer('rider', P.ridersEqual)) { model.rider = { ...save.values.rider }; model.riderBaseline = before.rider; }
         if (pressureChanged) model.pressureBaseline = before.pressure;
-        // An edit made during the save stays on screen; the baseline then keeps what the bike has.
-        if (boostChanged && !editedSince(boostSave)) { model.boost = { ...edited.boost }; model.boostBaseline = before.boost; }
-        model.boostSave = null;
+        if (boostChanged && !newer('boost', boostEqual)) { model.boost = { ...save.values.boost }; model.boostBaseline = before.boost; }
+        model.save = null;
         if (sentBank) state.lastBanks[sentBank.index] = sentBank.bank; // the edit stays on screen
         model.saving = null;
         const notSent = planned.filter((k) => !sent.includes(k));
@@ -1477,9 +1491,9 @@ export async function saveToBike() {
     const fail = (why) => giveUp(why);
     if (errors.length) return fail(`popraw ${errors.join('; ')}`);
     try {
-        boostSave = beginBoostSave(boostChanged);
-        if (levelsChanged) { step('Wysyłam poziomy…'); if (!(await writeAllLevels())) return fail(model.note || 'poziomy odrzucone'); sent.push('levels'); }
-        if (riderChanged) { step('Wysyłam ustawienia rowerzysty…'); if (!(await writeRider())) return fail(model.note || 'rowerzysta odrzucony'); sent.push('rider'); }
+        save = beginModelSave(boostChanged);
+        if (levelsChanged) { step('Wysyłam poziomy…'); if (!(await writeAllLevels(save.values.levels))) return fail(model.note || 'poziomy odrzucone'); sent.push('levels'); }
+        if (riderChanged) { step('Wysyłam ustawienia rowerzysty…'); if (!(await writeRider(save.values.rider))) return fail(model.note || 'rowerzysta odrzucony'); sent.push('rider'); }
         if (pressureChanged) {
             step('Wysyłam progi nacisku…');
             const r = await writeBankAndWait(state.lastBanks[activeBankIndex()]);
@@ -1496,10 +1510,8 @@ export async function saveToBike() {
             if (!s.ok) return fail(`zapis progów na stałe (${s.reason})`);
         }
         // Last write on purpose: a refused Boost must not stop the levels and rider from being stored.
-        if (boostChanged) { step('Wysyłam Boost…'); if (!(await writeBoost(boostSave.values))) return fail(model.note || 'Boost odrzucony'); sent.push('boost'); }
+        if (boostChanged) { step('Wysyłam Boost…'); if (!(await writeBoost(save.values.boost))) return fail(model.note || 'Boost odrzucony'); sent.push('boost'); }
         step('Sprawdzam odczytem z roweru…');
-        const sentLevels = P.cloneLevels(model.levels);
-        const sentRider = { ...model.rider };
         const sentPressure = pressureSnapshot();
         let pressureRead = { ok: true };
         if (pressureChanged) {
@@ -1514,10 +1526,10 @@ export async function saveToBike() {
         const missing = [levelsChanged && !model.readOk?.levels ? 'poziomów' : null, riderChanged && !model.readOk?.rider ? 'rowerzysty' : null,
             pressureChanged && !pressureRead.ok ? 'progów nacisku' : null, boostChanged && !model.readOk?.boost ? 'Boost' : null].filter(Boolean);
         if (missing.length) problems.push(`odczyt kontrolny ${missing.join(' i ')} nie powiódł się`);
-        if (levelsChanged && model.readOk?.levels && !P.levelsEqual(model.levels, sentLevels)) problems.push('odczyt poziomów różni się od wysłanych');
-        if (riderChanged && model.readOk?.rider && !P.ridersEqual(model.rider, sentRider)) problems.push('odczyt rowerzysty różni się od wysłanego');
+        if (levelsChanged && model.readOk?.levels && !P.levelsEqual(model.baseline, save.values.levels)) problems.push('odczyt poziomów różni się od wysłanych');
+        if (riderChanged && model.readOk?.rider && !P.ridersEqual(model.riderBaseline, save.values.rider)) problems.push('odczyt rowerzysty różni się od wysłanego');
         if (pressureChanged && pressureRead.ok && pressureBack !== sentPressure) problems.push('odczyt progów nacisku różni się od wysłanych');
-        if (boostChanged && model.readOk?.boost && boostSaveOutcome(boostSave).differs) problems.push('odczyt Boost różni się od wysłanego');
+        if (boostChanged && model.readOk?.boost && saveOutcome(save).boostDiffers) problems.push('odczyt Boost różni się od wysłanego');
         if (problems.length) return fail(problems.join('; '));
         // Banks have no flash-done report: the SAVE_BANKS ack only says the request was accepted.
         let flash = levelsChanged || riderChanged ? 'wait' : pressureChanged ? 'bank' : 'ok';
@@ -1527,6 +1539,7 @@ export async function saveToBike() {
                 step(`Czekam na zapis we flash — zatrzymaj rower (${wait.seconds()} s)…`);
                 let caps;
                 try { caps = await discoverModel(wait.left()); } catch { break; }
+                if (connectionLost(save.epoch)) return fail('połączenie przerwane');
                 if (caps?.persistState === 0) { flash = 'ok'; break; }
                 if (caps?.persistState === 3 || caps?.persistState === 4) { flash = 'error'; break; }
                 await wait.pause();
@@ -1537,7 +1550,8 @@ export async function saveToBike() {
         if (boostChanged && flash !== 'wait' && flash !== 'error') {
             await awaitBoostStored((left) => step(`Czekam na zapis Boost — zatrzymaj rower (${left} s)…`));
         }
-        if (boostChanged && boostSaveOutcome(boostSave).differs) return fail('sterownik ma inne ustawienia Boost (mógł się zrestartować) — zapisz jeszcze raz');
+        if (saveOutcome(save).lost) return fail('połączenie przerwane');
+        if (boostChanged && saveOutcome(save).boostDiffers) return fail('sterownik ma inne ustawienia Boost (mógł się zrestartować) — zapisz jeszcze raz');
         const boostPending = boostChanged && !model.boostSaved;
         if (flash === 'error') return fail('sterownik odrzucił zapis we flash — ustawienia działają do wyłączenia');
         // Persistence not confirmed within the wait (bike still riding): not a full confirmation.
@@ -1547,11 +1561,11 @@ export async function saveToBike() {
         if (flash === 'bank') model.saveResult = { ok: true, text: `Progi nacisku zapisane i sprawdzone odczytem (${clockText()}); trwałość niepotwierdzona — sterownik zapisuje je na postoju.` };
         else model.saveResult = { ok: true, text: `Zapisano na stałe i sprawdzono odczytem (${clockText()}): ${what}.${bankNote}` };
         if (boostPending) model.saveResult.text = `Wysłano i sprawdzono odczytem (${clockText()}): ${what}. Boost: przyjęty, jeszcze nie zapisany na stałe — sterownik zapisze na postoju.${persisted ? ' Poziomy i rowerzysta: zapisane na stałe.' : ''}${bankNote}`;
-        const { late } = boostSaveOutcome(boostSave);
-        if (late) model.saveResult = { ok: false, text: `${model.saveResult.text} ${BOOST_LATE_TEXT}` };
+        const late = saveOutcome(save).late.length > 0;
+        if (late) model.saveResult = { ok: false, text: `${model.saveResult.text} ${lateText(saveOutcome(save).late)}` };
         if (flash === 'ok' && !pressureChanged && !boostPending && !late) clearUnsavedInRam();
         addLog('SAVE_REQ', `Zapis na rowerze: ${model.saveResult.text}`);
-        endBoostSave();
+        endModelSave();
         renderPanel();
         return !late;
     } catch (error) {
@@ -1670,7 +1684,7 @@ export async function readModelFromBike() {
         try {
             const back = await clientFor().read(0, P.VIEW.CONFIGURED);
             if (epoch !== connectionEpoch || !state.isCanConnected) throw new Error('Połączenie zostało przerwane');
-            model.levels = P.cloneLevels(back.levels);
+            if (!editedSince(model.save, 'levels')) model.levels = P.cloneLevels(back.levels);
             model.baseline = P.cloneLevels(back.levels);
             model.generation = back.generation;
             model.rangeKnown = back.rangeKnown;
@@ -1686,7 +1700,7 @@ export async function readModelFromBike() {
         try {
             const back = await clientFor().readRider(P.VIEW.CONFIGURED);
             if (epoch !== connectionEpoch || !state.isCanConnected) throw new Error('Połączenie zostało przerwane');
-            model.rider = { ...back.rider };
+            if (!editedSince(model.save, 'rider')) model.rider = { ...back.rider };
             model.riderBaseline = { ...back.rider };
             model.generation = back.generation;
             model.readOk.rider = true;
@@ -1702,7 +1716,7 @@ export async function readModelFromBike() {
             if (epoch !== connectionEpoch || !state.isCanConnected) throw new Error('Połączenie zostało przerwane');
             // Other values than the ones we wrote: restarted or another controller, nothing is pending.
             if (model.boostBaseline && !boostEqual(boostFields(back), model.boostBaseline)) model.boostPending = false;
-            if (!editedSince(model.boostSave)) model.boost = boostFields(back);
+            if (!editedSince(model.save, 'boost')) model.boost = boostFields(back);
             model.boostBaseline = boostFields(back);
             model.boostSaved = back.saved;
             if (back.saved) model.boostPending = false;
@@ -1720,20 +1734,22 @@ export async function readModelFromBike() {
     return true;
 }
 
-async function writeLevels(first, count) {
+async function writeLevels(first, count, source = model.levels) {
     if (!socketReady()) return false;
     if (!model.readOk?.levels) { addLog('ERR', 'Najpierw odczytaj poziomy z roweru.'); return false; }
     if (!v3ModelCanWrite()) {
         addLog('ERR', 'Model V3: zapis zablokowany — firmware nie zgłasza obsługi modelu.');
         return false;
     }
-    const levels = model.levels.slice(first - 1, first - 1 + count);
+    const levels = P.cloneLevels(source.slice(first - 1, first - 1 + count));
+    const epoch = connectionEpoch;
     let result;
     try {
         result = await clientFor().write(first, levels, { baseGeneration: model.generation ?? 0xFFFF });
     } catch (error) {
         result = { ok: false, text: error.message };
     }
+    if (result.ok && connectionLost(epoch)) result = { ok: false, text: 'połączenie przerwane' };
     if (!result.ok) {
         model.note = `Zapis modelu nie powiódł się: ${result.text}`;
         addLog('ERR', model.note);
@@ -1741,26 +1757,29 @@ async function writeLevels(first, count) {
         return false;
     }
     model.generation = result.generation;
-    model.baseline = model.baseline ? model.baseline.map((l, i) => (i >= first - 1 && i < first - 1 + count ? { ...model.levels[i] } : l)) : P.cloneLevels(model.levels);
+    model.baseline = model.baseline ? model.baseline.map((l, i) => (i >= first - 1 && i < first - 1 + count ? { ...levels[i - first + 1] } : l)) : P.cloneLevels(source);
     model.note = count === 5 ? 'Zapisano wszystkie poziomy w RAM sterownika, odczyt kontrolny zgodny.' : `Zapisano poziom ${first} w RAM sterownika, odczyt kontrolny zgodny.`;
     addLog('ACK', `Model V3: ${model.note}`);
     renderPanel();
     return true;
 }
 
-export const writeAllLevels = () => writeLevels(1, 5);
+export const writeAllLevels = (source) => writeLevels(1, 5, source);
 
 /** Write object 5 (rider and hardware) to RAM, with readback. */
-export async function writeRider() {
+export async function writeRider(values = model.rider) {
     if (!socketReady()) return false;
     if (!model.readOk?.rider) { addLog('ERR', 'Najpierw odczytaj ustawienia rowerzysty z roweru.'); return false; }
     if (!v3RiderCanWrite()) { addLog('ERR', 'Rowerzysta i sprzęt: zapis zablokowany — firmware nie zgłasza obiektu 5 (bit 11).'); return false; }
+    const sent = { ...values };
+    const epoch = connectionEpoch;
     let result;
     try {
-        result = await clientFor().writeRider(model.rider, { baseGeneration: model.generation ?? 0xFFFF });
+        result = await clientFor().writeRider(sent, { baseGeneration: model.generation ?? 0xFFFF });
     } catch (error) {
         result = { ok: false, text: error.message };
     }
+    if (result.ok && connectionLost(epoch)) result = { ok: false, text: 'połączenie przerwane' };
     if (!result.ok) {
         model.note = `Zapis „Rowerzysta i sprzęt” nie powiódł się: ${result.text}`;
         addLog('ERR', model.note);
@@ -1768,7 +1787,7 @@ export async function writeRider() {
         return false;
     }
     model.generation = result.generation;
-    model.riderBaseline = { ...model.rider };
+    model.riderBaseline = sent;
     model.note = 'Zapisano „Rowerzysta i sprzęt” w RAM sterownika, odczyt kontrolny zgodny.';
     addLog('ACK', model.note);
     renderPanel();
@@ -1781,12 +1800,14 @@ export async function writeBoost(values = model.boost) {
     if (!v3BoostCanWrite()) { addLog('ERR', 'Boost: zapis zablokowany — firmware nie zgłasza Boost (bit 20).'); return false; }
     if (!model.readOk?.boost) { addLog('ERR', 'Najpierw odczytaj ustawienia Boost z roweru.'); return false; }
     const sent = { ...values };
+    const epoch = connectionEpoch;
     let result;
     try {
         result = await clientFor().writeBoost(sent);
     } catch (error) {
         result = { ok: false, text: error.message };
     }
+    if (result.ok && connectionLost(epoch)) result = { ok: false, text: 'połączenie przerwane' };
     if (!result.ok) {
         model.note = `Zapis Boost nie powiódł się: ${result.text}`;
         addLog('ERR', model.note);
@@ -1816,6 +1837,7 @@ export async function awaitBoostStored(onTick = () => {}) {
         if (!wait.left()) break;
         try {
             const back = await within(clientFor().readBoost(), wait.left());
+            if (connectionLost(epoch)) return false; // the answer belongs to the old connection
             if (!boostEqual(boostFields(back), model.boostBaseline)) {
                 // Restarted before it stored them: what is on screen is an unsaved edit again.
                 model.boostBaseline = boostFields(back);
@@ -1833,8 +1855,9 @@ export async function awaitBoostStored(onTick = () => {}) {
 export async function persistModel() {
     if (!canPersist()) { addLog('ERR', 'Model V3: zapis trwały zablokowany — brak obsługi w firmware.'); return false; }
     const epoch = connectionEpoch;
-    const levels = model.caps?.model ? P.cloneLevels(model.levels) : null;
-    const rider = model.caps?.rider ? { ...model.rider } : null;
+    const source = model.save ? { levels: model.baseline ?? model.levels, rider: model.riderBaseline ?? model.rider } : model;
+    const levels = model.caps?.model ? P.cloneLevels(source.levels) : null;
+    const rider = model.caps?.rider ? { ...source.rider } : null;
     const fail = (why) => { model.note = `Zapis trwały niepotwierdzony: ${why}`; addLog('ERR', model.note); renderPanel(); return false; };
     if ((levels && !model.readOk?.levels) || (rider && !model.readOk?.rider)) return fail('najpierw odczytaj ustawienia z roweru');
     try {
@@ -1894,7 +1917,7 @@ export function restoreModelFromRead() {
     model.levels = model.baseline ? P.cloneLevels(model.baseline) : P.factoryLevels();
     model.rider = model.riderBaseline ? { ...model.riderBaseline } : P.factoryRider();
     model.boost = model.boostBaseline ? { ...model.boostBaseline } : P.boostDefaults();
-    model.boostRevision++;
+    for (const part of Object.keys(model.revision)) model.revision[part]++;
     renderPanel();
     return model.baseline ? 'eVistDrive Profiles (jak odczytano)' : 'eVistDrive Profiles (preset fabryczny)';
 }
@@ -1925,7 +1948,7 @@ export function loadModelFromBackup(v3) {
             ? v3.levels.flatMap((level, i) => P.validateLevel(level).map((e) => `P${i + 1}: ${e}`)) : ['zła liczba poziomów'];
         if (!model.baseline) skipped.push('poziomy V3: najpierw odczytaj rower');
         else if (errors.length) skipped.push(`poziomy V3: ${errors.join('; ')}`);
-        else { model.levels = P.cloneLevels(v3.levels); loaded.push('poziomy V3'); }
+        else { model.levels = P.cloneLevels(v3.levels); model.revision.levels++; loaded.push('poziomy V3'); }
     }
     if (v3?.rider) {
         const base = model.riderBaseline;
@@ -1935,15 +1958,15 @@ export function loadModelFromBackup(v3) {
         if (!base) skipped.push('rowerzysta V3: najpierw odczytaj rower');
         else if (!!base.legacy !== !!v3.rider.legacy) skipped.push('rowerzysta V3: kopia z innego typu firmware');
         else if (errors.length) skipped.push(`rowerzysta V3: ${errors.join('; ')}`);
-        else { model.rider = rider; P.setLegacyRange(rider.legacyRange === true); loaded.push('rowerzysta V3'); }
+        else { model.rider = rider; model.revision.rider++; P.setLegacyRange(rider.legacyRange === true); loaded.push('rowerzysta V3'); }
     }
     if (v3?.boost) {
         const errors = P.validateBoost(v3.boost);
         if (model.caps && !model.caps.boost) skipped.push('Boost: ten sterownik go nie obsługuje');
         else if (!model.boostBaseline) skipped.push('Boost: najpierw odczytaj rower');
         else if (errors.length) skipped.push(`Boost: ${errors.join('; ')}`);
-        else if (model.boostSave?.locked) skipped.push('Boost: trwa zapis — wczytaj jeszcze raz po nim');
-        else { model.boost = boostFields(v3.boost); model.boostRevision++; loaded.push('Boost'); }
+        else if (model.save?.locked) skipped.push('Boost: trwa zapis — wczytaj jeszcze raz po nim');
+        else { model.boost = boostFields(v3.boost); model.revision.boost++; loaded.push('Boost'); }
     }
     model.saveResult = null;
     if (loaded.length) markUnsavedInRam();

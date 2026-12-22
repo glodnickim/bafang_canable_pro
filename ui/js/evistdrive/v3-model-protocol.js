@@ -923,6 +923,16 @@ export function createSocketTransport(socket, { timeoutMs = 12000 } = {}) {
         pending.delete(message.id);
         done(message);
     });
+    // A request of the old connection is over: its late answer must not be taken for the new one.
+    const drop = () => {
+        const waiting = [...pending.values()];
+        pending.clear();
+        waiting.forEach((done) => done({ ok: false, text: 'połączenie przerwane', error: 'połączenie przerwane' }));
+    };
+    socket.addEventListener('close', drop);
+    socket.addEventListener('message', (event) => {
+        if (typeof event.data === 'string' && /^CAN_DEVICE_STATUS:(?!CONNECTED(?:$|:))/.test(event.data)) drop();
+    });
     const call = (command) => new Promise((resolve) => {
         const id = nextId++;
         const timer = setTimeout(() => { pending.delete(id); settled(); resolve({ ok: false, timeout: true }); }, timeoutMs);
