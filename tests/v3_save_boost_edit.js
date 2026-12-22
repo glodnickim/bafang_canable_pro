@@ -251,6 +251,23 @@ mod.registerHooks({
         assert.ok(logs.some((x) => /nie została wysłana/.test(x[1])), name);
     }
 
+    // Levels that were never read stay editable; an edit during a save is not reported as stored.
+    for (const globalSave of [false, true]) {
+        await reset(); caps.model = caps.modelWritable = caps.rider = false; // read by the client on every save
+        m.baseline = m.riderBaseline = null; m.readOk.levels = m.readOk.rider = false; panel.renderPanel(); move(25);
+        hooks.writeBoost = () => { const x = byId('evdV3-0-assist'); assert.equal(x.disabled, false); x.value = '110'; x.dispatch('input'); };
+        if (globalSave) await actions.performSave('permanent'); else await panel.saveToBike();
+        const text = globalSave ? logs.map((l) => l.join(' ')).join('\n') : m.saveResult.text;
+        assert.match(text, /nie została wysłana \(poziomy\)/);
+        if (globalSave) assert.doesNotMatch(text, /Accepted as permanent/); else assert.equal(m.saveResult.ok, false);
+    }
+
+    // A value the check refuses ends with the text, not with an exception.
+    await reset(); move(25); m.rider.iqMinLow = 120; m.rider.iqMinHigh = 0;
+    assert.equal(await panel.saveToBike(), false);
+    assert.match(m.saveResult.text, /popraw /); assert.equal(m.save, null);
+    assert.equal(m.rider.iqMinLow, 120); assert.ok(unsavedBoost());
+
     // ---- an answer of the old connection confirms nothing -----------------------------------
     for (const back of [false, true]) {
         const drop = () => { unplug(); if (back) replug(); };

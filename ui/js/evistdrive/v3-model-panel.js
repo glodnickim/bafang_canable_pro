@@ -930,9 +930,10 @@ export function endModelSave() {
 }
 const editedSince = (save, part) => !!save && model.revision[part] !== save.revision[part];
 const connectionLost = (epoch) => epoch !== connectionEpoch || !state.isCanConnected;
+// Without a baseline (never read from the bike) an edit cannot be proven to be on the bike.
 const PARTS = Object.freeze({
-    levels: ['poziomy', () => !!model.baseline && !P.levelsEqual(model.levels, model.baseline)],
-    rider: ['rowerzysta', () => !!model.riderBaseline && riderDirty()],
+    levels: ['poziomy', () => !model.baseline || !P.levelsEqual(model.levels, model.baseline)],
+    rider: ['rowerzysta', () => !model.riderBaseline || riderDirty()],
     boost: ['Boost', () => boostDirty()],
 });
 /** late: parts edited meanwhile that the bike does not have. lost: the connection changed. */
@@ -1489,9 +1490,9 @@ export async function saveToBike() {
         return false;
     };
     const fail = (why) => giveUp(why);
+    save = beginModelSave(boostChanged);
     if (errors.length) return fail(`popraw ${errors.join('; ')}`);
     try {
-        save = beginModelSave(boostChanged);
         if (levelsChanged) { step('Wysyłam poziomy…'); if (!(await writeAllLevels(save.values.levels))) return fail(model.note || 'poziomy odrzucone'); sent.push('levels'); }
         if (riderChanged) { step('Wysyłam ustawienia rowerzysty…'); if (!(await writeRider(save.values.rider))) return fail(model.note || 'rowerzysta odrzucony'); sent.push('rider'); }
         if (pressureChanged) {
