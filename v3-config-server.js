@@ -19,7 +19,7 @@
 // Reply: JSON {type:'v3m_reply', id, cmd, ok, ...}. `timeout: true` = no answer from the bike.
 //
 // Capability guard (also enforced in the browser): no object 4 write and no op 5/6 without
-// caps bit 8 (+ bit 10 for writes), no object 5 write without bit 11. The guard uses the CAPS
+// caps bit 8 (+ bit 10 for writes), object 5 reads/writes require bits 11,12,13,18,19. The guard uses the CAPS
 // this module read last (it reads CAPS itself when it has none), so an old firmware never sees
 // a write frame it does not know.
 "use strict";
@@ -38,6 +38,10 @@ const SOURCE = DeviceNetworkId.BESST; // = 5, the only source the V3 config acce
 const CAP_MODEL = 1 << 8;
 const CAP_MODEL_WRITABLE = 1 << 10;
 const CAP_RIDER = 1 << 11;
+const RIDER_REQUIRED_CAPS = CAP_RIDER | (1 << 12) | (1 << 13) | (1 << 18) | (1 << 19);
+// Fixed compatibility bytes, including direct writes from a cached client.
+const RIDER_WIRE_FLAGS = 0x07, RIDER_WIRE_T_HOLD = 20;
+const RIDER_TOO_OLD = 'Ten silnik jest za stary dla tych ustawień: wgraj nowszą wersję.';
 const OBJECTS = new Set([4, 5]);
 const MIN_OBJECT_LEN = 18;
 const MAX_OBJECT_LEN = 90;
@@ -161,6 +165,7 @@ function createV3ConfigTransport(canbus, {
                 if (!OBJECTS.has(objectId) || ![0, 1, 2, 3].includes(view) || !(index >= 0 && index <= 5)) {
                     return { ok: false, error: 'zły obiekt, poziom lub widok' };
                 }
+                if (objectId === 5 && (((await ensureCaps()) ?? 0) & RIDER_REQUIRED_CAPS) !== RIDER_REQUIRED_CAPS) return refused(RIDER_TOO_OLD);
                 const res = await withTimeout(requests.readParameter(canbus, rm(), TARGET, CMD_BLOCK, [objectId, index, view, 0]), readTimeoutMs);
                 if (res?.success && res.responseData && res.responseData.length >= MIN_OBJECT_LEN) {
                     return { ok: true, hex: toHex(res.responseData) };
@@ -179,13 +184,15 @@ function createV3ConfigTransport(canbus, {
                 const caps = await ensureCaps();
                 if (caps === null) return refused('brak odpowiedzi CAPS: zapis zablokowany');
                 if (data[2] === 4 && !((caps & CAP_MODEL) && (caps & CAP_MODEL_WRITABLE))) return refused('firmware nie zgłasza zapisu modelu (bit 8/10): zapis zablokowany');
-                if (data[2] === 5 && !(caps & CAP_RIDER)) return refused('firmware nie zgłasza obiektu 5 (bit 11): zapis zablokowany');
-                // A stale UI or direct V3M_WRITE may still send the retired LS experiment.
-                // Only reseal a valid object 5: never turn a corrupt input into a valid write.
-                if (data[2] === 5 && data.length === 26 && ((data[11] & 0x80) || (data[22] & 0x08))) {
+                if (data[2] === 5 && (caps & RIDER_REQUIRED_CAPS) !== RIDER_REQUIRED_CAPS) return refused(RIDER_TOO_OLD);
+                // Direct writes obey the same fixed behaviour as the browser encoder.
+                // Validate before normalizing, so corrupt or unknown values remain refused.
+                if (data[2] === 5 && data.length === 26) {
                     if ((data[24] | (data[25] << 8)) !== crc16(data, 24)) return { ok: false, reason: 2, index: 0 };
-                    data[11] &= 0x7F; // required capability 15
-                    data[22] &= 0xF7; // rider flag 3
+                    if (data[22] & ~0x3F) return { ok: false, reason: 7, index: 0 };
+                    if (data[23] < 5 || data[23] > 40) return { ok: false, reason: 3, index: 0 };
+                    data[11] &= 0x7F; // retired required capability 15
+                    data[22] = RIDER_WIRE_FLAGS; data[23] = RIDER_WIRE_T_HOLD;
                     const crc = crc16(data, 24);
                     data[24] = crc & 0xFF; data[25] = crc >> 8;
                 }

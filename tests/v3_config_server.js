@@ -31,7 +31,7 @@ const loud = () => { console.log = realLog; };
 
     // ---- firmware emulator ----
     const fw = {
-        capsBits: P.CAP_MODEL | P.CAP_MODEL_EFFECTIVE | P.CAP_MODEL_WRITABLE | P.CAP_RIDER | P.CAP_RIDER_HOLD,
+        capsBits: P.CAP_MODEL | P.CAP_MODEL_EFFECTIVE | P.CAP_MODEL_WRITABLE | P.RIDER_REQUIRED_CAPS,
         silent: false,
         generation: 7,
         levels: P.factoryLevels(),
@@ -196,7 +196,7 @@ const loud = () => { console.log = realLog; };
     check('read back level 3 equals written (incl. range 80)', P.levelsEqual(back.levels, [edited]));
 
     // Object 5 round trip.
-    const rider = { riderStrengthX10kg: 350, iqMinLow: 30, iqMinHigh: 45, effortMap: false, holdModel: true, tHold100ms: 25 };
+    const rider = { riderStrengthX10kg: 350, iqMinLow: 30, iqMinHigh: 45 };
     const wr5 = await send(`V3M_WRITE:${P.toHex(P.encodeRiderWrite(rider))}#5`);
     check('WRITE object 5 ok', wr5.ok === true && wr5.generation === 9, JSON.stringify(wr5));
     const rd5 = await send('V3M_READ:5:0:3#6');
@@ -251,7 +251,7 @@ const loud = () => { console.log = realLog; };
     // A cached UI may send an old, CRC-valid object with LS enabled.
     // Check actual transmitted bytes after the server's last-chance sanitization.
     for (const bit15 of [0, 0x8000]) {
-        fw.capsBits = P.CAP_MODEL | P.CAP_MODEL_WRITABLE | P.CAP_RIDER | P.CAP_RIDER_HOLD | bit15;
+        fw.capsBits = P.CAP_MODEL | P.CAP_MODEL_WRITABLE | P.RIDER_REQUIRED_CAPS | bit15;
         await send('V3M_CAPS');
         const stale = P.encodeRiderWrite(rider);
         stale[11] |= 0x80; stale[22] |= 0x08; seal(stale);
@@ -265,6 +265,21 @@ const loud = () => { console.log = realLog; };
         const bad = await send(`V3M_WRITE:${P.toHex(stale)}`);
         check(`CAPS ${bit15}: corrupt stale object rejected before CAN`, bad.ok === false && bad.reason === 2 && fw.tx.length === 0);
     }
+
+    for (const missing of [P.CAP_RIDER,P.CAP_RIDER_HOLD,P.CAP_RIDER_MAP_V2,P.CAP_SOFT_MIN,P.CAP_FULL_EFFORT_RANGE]) {
+        fw.capsBits=P.CAP_MODEL|P.CAP_MODEL_WRITABLE|(P.RIDER_REQUIRED_CAPS&~missing);
+        await send('V3M_CAPS');fw.tx.length=0;
+        const read=await send('V3M_READ:5:0:3');
+        const write=await send(`V3M_WRITE:${P.toHex(P.encodeRiderWrite(rider))}`);
+        check(`server missing ${missing}: no object-5 traffic`, !read.ok && !write.ok && read.reason===4 && write.reason===4 && fw.tx.length===0);
+    }
+    fw.capsBits=P.CAP_MODEL|P.CAP_MODEL_WRITABLE|P.RIDER_REQUIRED_CAPS;
+    await send('V3M_CAPS');
+    const oldOptions=P.encodeRiderWrite(rider);oldOptions[22]=0x30;oldOptions[23]=5;seal(oldOptions);
+    fw.tx.length=0;
+    const normalized=await send(`V3M_WRITE:${P.toHex(oldOptions)}`);
+    const normalizedBytes=fw.tx.filter(f=>f.op>=4&&f.op<=6).flatMap(f=>f.data);
+    check('server normalizes direct old-option WRITE to 0x07/20',normalized.ok && normalizedBytes[22]===7 && normalizedBytes[23]===20);
 
     fw.capsBits = P.CAP_BOOST;
     transport = createV3ConfigTransport(canbus, { frameDelayMs: 5 });
@@ -325,7 +340,7 @@ const loud = () => { console.log = realLog; };
 
     // ---- silent controller: CAPS times out, writes stay blocked ----
     fw.silent = true;
-    fw.capsBits = P.CAP_MODEL | P.CAP_MODEL_WRITABLE | P.CAP_RIDER | P.CAP_RIDER_HOLD;
+    fw.capsBits = P.CAP_MODEL | P.CAP_MODEL_WRITABLE | P.RIDER_REQUIRED_CAPS;
     transport = createV3ConfigTransport(canbus, { readTimeoutMs: 300, replyTimeoutMs: 300 });
     send = ws(transport);
     const sc = await send('V3M_CAPS#9');

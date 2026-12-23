@@ -37,9 +37,9 @@ function check(name, ok) { console.log(`  ${ok ? 'PASS' : 'FAIL'} ${name}`); if 
  const m=panel.testModel; let fail4=false, fail5=false, persist='ok', mismatch=false, writes=[];
  const levels=P.factoryLevels(), rider=P.factoryRider();
  global.__safety.client={
-  discover:async()=>({model:true,modelWritable:true,rider:true,persistState:0,carryV2:true}),
+  discover:async()=>({model:true,modelWritable:true,rider:true,caps:P.RIDER_REQUIRED_CAPS,persistState:0,carryV2:true}),
   read:async(i,v)=>{ if(fail4) throw Error('timeout'); const data=P.cloneLevels(levels); if(mismatch && v===P.VIEW.SAVED) data[0].carry++; return {levels:data,generation:1,rangeKnown:true}; },
-  readRider:async()=>{if(fail5) throw Error('timeout'); return {rider:{...rider},generation:1};},
+  readRider:async()=>{if(fail5) throw Error('timeout'); return {rider:{...rider},wire:{flags:7,tHold100ms:20},generation:1};},
   write:async()=>{writes.push(4); return {ok:true,generation:1};}, writeRider:async()=>{writes.push(5); return {ok:true,generation:1};},
   persist:async()=>{if(persist==='timeout') throw Error('timeout'); return {ok:persist==='ok',text:'failed'};}
  };
@@ -66,7 +66,7 @@ function check(name, ok) { console.log(`  ${ok ? 'PASS' : 'FAIL'} ${name}`); if 
   check(`C03 ${from}->${to} carry=${carry}`, after.carry===carry && y[0]<=x[0] && y[1]<=x[1]);
  }
  // ---- Boost (0x6038): same save path, never in the way of levels and rider ----
- let caps={model:true,modelWritable:true,rider:true,persistState:0,carryV2:true};
+ let caps={model:true,modelWritable:true,rider:true,caps:P.RIDER_REQUIRED_CAPS,persistState:0,carryV2:true};
  let stored=P.boostDefaults(), boostMode='ok', boostSaved=true; const frames=[];
  global.__safety.client.discover=async()=>caps;
  global.__safety.client.write=async(first,data)=>{writes.push(4); levels.splice(first-1,data.length,...P.cloneLevels(data)); return {ok:true,generation:1};};
@@ -135,7 +135,7 @@ function check(name, ok) { console.log(`  ${ok ? 'PASS' : 'FAIL'} ${name}`); if 
  Object.assign(global.__safety.client, {
   discover:async()=>{call('discover'); return caps;},
   read:async(i,v)=>{call('read'+v); return {levels:P.cloneLevels(levels),generation:1,rangeKnown:true};},
-  readRider:async()=>{call('readRider'); return {rider:{...bikeRider},generation:1};},
+  readRider:async()=>{call('readRider'); return {rider:{...bikeRider},wire:{flags:7,tHold100ms:20},generation:1};},
   write:async(first,data)=>{call('write4'); levels.splice(first-1,data.length,...P.cloneLevels(data)); return {ok:true,generation:1};},
   writeRider:async(r)=>{call('write5'); bikeRider={...r}; return {ok:true,generation:1};},
   persist:async()=>{call('persist'); return {ok:true};},

@@ -105,7 +105,7 @@ mod.registerHooks({
     const client = () => ({
         discover: async () => { await hook('discover'); return caps; },
         read: async () => ({ levels: P.cloneLevels(levels), generation: 1, rangeKnown: true }),
-        readRider: async () => ({ rider: { ...bikeRider }, generation: 1 }),
+        readRider: async () => ({ rider: { ...bikeRider }, wire: { flags: 7, tHold100ms: 20 }, generation: 1 }),
         readBoost: async () => { await hook('readBoost'); return { ...stored, saved }; },
         write: async (first, data) => { await hook('write'); levels.splice(first - 1, data.length, ...P.cloneLevels(data)); return { ok: true, generation: 1 }; },
         writeRider: async (value) => { await hook('writeRider'); bikeRider = { ...value }; return { ok: true, generation: 1 }; },
@@ -115,7 +115,7 @@ mod.registerHooks({
     const reset = async () => {
         stored = P.boostDefaults(); saved = true; levels = P.factoryLevels(); bikeRider = P.factoryRider(); hooks = {};
         replug(); panel.setProfilesView('advanced');
-        caps = { model: true, modelWritable: true, rider: true, persistState: 0, carryV2: true, boost: true };
+        caps = { model: true, modelWritable: true, rider: true, caps: P.RIDER_REQUIRED_CAPS, persistState: 0, carryV2: true, boost: true };
         global.__boost.client = m.client = client();
         await panel.readModelFromBike();
         m.saveResult = null; logs.length = 0;

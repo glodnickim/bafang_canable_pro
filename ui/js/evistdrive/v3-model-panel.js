@@ -69,6 +69,7 @@ const model = {
     baseline: null, // what the bike held at the last read; null = never read
     rider: P.factoryRider(),
     riderBaseline: null,
+    riderWire: null, // read-only historical option bytes from the motor
     boost: P.boostDefaults(), // 0x6038 settings, its own command (bit 20)
     boostBaseline: null,
     boostSaved: null, // b6 bit 0 of the last read: stored permanently by the controller
@@ -112,11 +113,11 @@ function clientFor() {
 /** Name of the V3 mode assigned to an HMI level 1..5 (on screen model), or null. */
 export const v3ModeNameForLevel = (hmiLevel) => P.MODES[model.levels[hmiLevel - 1]?.mode]?.name ?? null;
 export const v3ModelCanWrite = () => !!(model.caps?.model && model.caps.modelWritable);
-export const v3RiderCanWrite = () => !!model.caps?.rider;
+export const v3RiderCanWrite = () => P.riderSupported(model.caps);
 const canPersist = () => v3ModelCanWrite() || v3RiderCanWrite();
 export const v3ModelIsDirty = () => !!model.baseline
     && !P.levelsEqual(model.levels, model.baseline);
-const riderDirty = () => !model.riderBaseline || !P.ridersEqual(model.rider, model.riderBaseline);
+const riderDirty = () => !model.riderBaseline || !P.ridersEqual(model.rider, model.riderBaseline) || P.riderOptionsActive(model.riderWire);
 export const v3BoostCanWrite = () => !!model.caps?.boost;
 const BOOST_LABELS = Object.freeze({
     enabled: 'wł./wył.', duration: 'czas', allModes: 'tryby', strength: 'siła', currentDeciamp: 'prąd', autoSPlus: 'autoboost S+',
@@ -127,8 +128,6 @@ const boostEqual = (a, b) => Object.keys(BOOST_LABELS).every((key) => a[key] ===
 const boostDirty = () => !!model.boostBaseline && !(model.caps && !model.caps.boost) && !boostEqual(model.boost, model.boostBaseline);
 const readDone = () => !!(model.baseline || model.riderBaseline || model.boostBaseline);
 const isAdvanced = () => model.view === 'advanced';
-/** Effort map v2 active (firmware 0.709+ with the flag on; the factory preview shows v2). */
-const mapV2 = () => model.rider?.mapV2 === true;
 
 // Native values are derived from the same model helpers used by the charts.
 export function nativeValue(level, key, t0 = 30) {
@@ -205,7 +204,6 @@ function levelWarning(level) {
         out.push(`Moc maks. poniżej domyślnej dla ${mode.name} (${P.modeDefaultPowerW(mode.id)} W): moc obcięta wcześniej niż fabrycznie.`);
     }
     if (level.maxTorquePct < mode.torquePct) out.push(`Max Torque poniżej domyślnego (${mode.torquePct} %): obcina też kop na starcie.`);
-    if (!model.rider.effortMap && level.range !== 50) out.push('Mapa wysiłku jest wyłączona: ustawienie zakresu nie działa.');
     return out;
 }
 
@@ -601,8 +599,8 @@ function drawMini(svg, index) {
     const thin = { 'vector-effect': 'non-scaling-stroke' };
     // Asysta
     const t0 = model.rider.riderStrengthX10kg / 10;
-    const xMaxF = Math.max(10, P.effortOutput(0, 60, level, t0, mapV2()).tMax * 1.2);
-    const support = sample((f) => P.rideOutput(f, 60, level, model.rider, mapV2()), xMaxF, 48);
+    const xMaxF = Math.max(10, P.effortOutput(0, 60, level, t0).tMax * 1.2);
+    const support = sample((f) => P.rideOutput(f, 60, level, model.rider), xMaxF, 48);
     const supportD = plotPath(support, xMaxF);
     // Kop (time axis 0..4.4 s)
     const xMaxT = START_DEMO.endS + 0.4;
@@ -748,24 +746,19 @@ function checkRow(id, label, checked, help, onChange) {
 }
 
 function riderChart(kind, r) {
-    const svg = svgEl('svg', { viewBox: '0 0 200 70', class: 'evd-rider-chart', role: 'img', 'aria-label': kind === 'strength' ? 'Nacisk do pełnej asysty a kadencja' : kind === 'minimum' ? 'Minimalna asysta a kadencja' : 'Nacisk i czas wyłączenia przy 60 obr/min' });
+    const svg = svgEl('svg', { viewBox: '0 0 200 70', class: 'evd-rider-chart', role: 'img', 'aria-label': kind === 'strength' ? 'Nacisk do pełnej asysty a kadencja' : 'Minimalna asysta a kadencja' });
     const path = svgEl('path', { fill: 'none', stroke: '#2563eb', 'stroke-width': 2 });
     svg.appendChild(path);
     const labels = svgEl('text', { x: 4, y: 68, fill: '#64748b', 'font-size': 9 });
-    labels.textContent = kind === 'timeout' ? 'nacisk → brak nacisku · 60 obr/min' : 'kadencja (obr/min)';
+    labels.textContent = 'kadencja (obr/min)';
     svg.appendChild(labels);
     const marks = [];
-    if (kind !== 'timeout') [30, 60, 90].forEach((cad) => {
+    [30, 60, 90].forEach((cad) => {
         const x = 4 + cad / (kind === 'strength' ? 150 : 90) * 192;
         const text = svgEl('text', { x, y: 63, 'text-anchor': 'middle', fill: '#64748b', 'font-size': 8 });
         text.textContent = String(cad); svg.appendChild(text);
         if (kind === 'strength') { const dot = svgEl('circle', { cx: x, r: 2, fill: '#2563eb' }); svg.appendChild(dot); marks.push([cad, dot]); }
     });
-    let motor;
-    if (kind === 'timeout') {
-        motor = svgEl('path', { fill: 'none', stroke: '#ca8a04', 'stroke-width': 5 });
-        svg.appendChild(motor);
-    }
     function update() {
         if (kind === 'strength') {
             const kgAt = (cad) => P.ctrlKgToKg(P.tMaxKg(cad, r.riderStrengthX10kg / 10));   /* real kg, 165 mm */
@@ -775,10 +768,6 @@ function riderChart(kind, r) {
         } else if (kind === 'minimum') {
             const y = (iq) => 55 - iq / P.RIDER_LIMITS.iqMinMax * 48;
             path.setAttribute('d', `M4,${y(r.iqMinLow)} L68,${y(r.iqMinLow)} L132,${y(r.iqMinHigh)} L196,${y(r.iqMinHigh)}`);
-        } else {
-            path.setAttribute('d', 'M4,40 Q12,8 20,40 Q28,8 36,40 Q44,8 52,40 L196,40');
-            const end = 52 + P.holdTimeoutS(60) / 4 * 140;
-            motor.setAttribute('d', `M4,52 L${end.toFixed(1)},52`);
         }
     }
     update();
@@ -786,22 +775,15 @@ function riderChart(kind, r) {
 }
 
 function riderSection() {
-    const box = section('rider', 'Rowerzysta i minimum asysty', { id: 'evdV3Rider', className: 'evd-v3-rider' });
+    const box = section('rider', 'Rowerzysta', { id: 'evdV3Rider', className: 'evd-v3-rider' });
     const read = !!model.riderBaseline;
-    const supported = !!model.caps?.rider;
-    const holdSupported = supported && !!model.caps?.riderHold && !model.rider.legacy;
-    const r = read ? model.rider : P.factoryRider();
+    const supported = v3RiderCanWrite();
+    const holdSupported = supported;
+    const r = read && supported ? model.rider : P.factoryRider();
     const hold = holdSupported ? r : P.factoryRider();
     const grid = node('div', 'evd-v3-rider-grid');
     const charts = [];
     const refresh = () => { charts.forEach((c) => c.update()); riderEdited(); };
-    const toggle = (id, label, technical, checked, help, effect, disabled, change) => {
-        const row = checkRow(id, label, checked, help, (v) => { change(v); refresh(); });
-        row.classList.add('evd-rider-toggle');
-        row.append(node('div', 'evd-v3-effective', technical), node('div', 'evd-v3-effective', effect));
-        if (disabled) lockPreview(row, '');
-        return row;
-    };
     const slider = ({ id, label, technical, help, min, max, step, get, set, badge, aria, kind, disabled }) => {
         const item = node('div', 'evd-rider-item');
         const s = bigSlider({ id, label, min, max, step, get, badge, onInput: (v) => { set(v); refresh(); }, disabled });
@@ -812,46 +794,28 @@ function riderSection() {
         if (disabled) item.classList.add('is-preview');
         return item;
     };
-    grid.appendChild(toggle('evdV3EffortMap', 'Asysta wg wysiłku (zalecane)', 'Mapa wysiłku', r.effortMap,
-        'Asysta zależy od nacisku względem Twojej siły i kadencji. Po wyłączeniu działa stara mapa nacisk × kadencja; siła i Zakres nie działają.',
-        'wyłączone: stara mapa nacisk × kadencja', !read || !supported, (v) => { r.effortMap = v; model.levels.forEach((_, i) => refreshWarnings(i)); }));
-    const mapV2Supported = supported && !!model.caps?.riderMapV2 && !model.rider.legacy;
-    grid.appendChild(toggle('evdV3MapV2', 'Nowa mapa nacisku (zalecane)', 'Mapa v2 · firmware 0.709+', read ? r.mapV2 === true : true,
-        'Mniej asysty przy lekkim nacisku, mocne szczyty dają więcej, pełny nacisk sięga pełnego prądu silnika. Wyłączona: stara krzywa (maks. 65% prądu przy Asyście domyślnej).',
-        'wyłączona: stara krzywa, sufit 65%', !read || !mapV2Supported, (v) => { r.mapV2 = v; model.levels.forEach((_, i) => refreshWarnings(i)); }));
     grid.appendChild(slider({ id: 'evdV3RiderStrength', label: 'Twoja siła (kg)', technical: r.strengthWide ? 'prawdziwe kg na pedale, korba 165 mm · 10–50 kg' : 'prawdziwe kg na pedale, korba 165 mm · 10–26 kg (ten firmware)',
         help: 'Nacisk na pedał (prawdziwe kg przy korbie 165 mm), przy którym jest pełna asysta: przy stojącej korbie i zakresie trybu 50; przy wyższej kadencji próg maleje, limity trybu nadal działają. Osoba lekka: mniej, np. 15 kg. Osoba ciężka i mocna: do ok. 50 kg. Dawne ustawienie 60 to ok. 26 kg. Powyżej 26 kg tylko firmware z szerokim zakresem (starszy pokazuje maks. 26 kg). Powyżej 20 kg wartości są wyliczone z trendu czujnika, nie zmierzone. Przed powrotem na starszy firmware ustaw ≤ 26 kg.', min: 10, max: r.strengthWide ? 50.5 : 26, step: 0.5,
         get: () => Math.round(P.ctrlKgToKg(r.riderStrengthX10kg / 10) * 2) / 2,
         set: (v) => { r.riderStrengthX10kg = Math.min(r.strengthWide ? P.RIDER_LIMITS.strengthMax : P.RIDER_LIMITS.strengthMaxOld, Math.max(P.RIDER_LIMITS.strengthMin, Math.round(P.kgToCtrlKg(v) * 10))); },
         badge: () => `ustawienie ${r.riderStrengthX10kg / 10} (${Math.round(r.riderStrengthX10kg * 100 / P.RIDER_LIMITS.strengthMax)} % maks.)`, kind: 'strength', disabled: !read || !supported }));
-    grid.appendChild(toggle('evdV3HoldModel', 'Bez terkotu: stałe minimum + szybkie wyłączenie', 'Minimum asysty', hold.holdModel,
-        'Po starcie utrzymuje minimum prądu i szybko wyłącza asystę po braku nacisku. Limity i hamulec nadal działają.',
-        'wyłączone: brak minimum i szybkiego wyłączenia', !read || !holdSupported, (v) => { hold.holdModel = v; }));
-    const downgradeWarning = 'Włączenie tej opcji i powrót na firmware bez tej funkcji powoduje odrzucenie rekordu.';
-    grid.appendChild(toggle('evdV3HardMin', 'Dawne minimum wspomagania', '', r.hardMin === true,
-        'wył. = lekki nacisk zmienia wspomaganie także przy małej mocy; wł. = jak do 0.759. ' + downgradeWarning,
-        downgradeWarning, !read || !holdSupported || !model.caps?.softMin, (v) => { r.hardMin = v; }));
-    grid.appendChild(toggle('evdV3LegacyRange', 'Dawny zakres trybów', '', r.legacyRange === true,
-        'wył. = SPORT+ i BOOST dają pełną moc dopiero przy mocnym nacisku; wł. = pełna moc wcześniej, jak do 0.759. ' + downgradeWarning,
-        downgradeWarning, !read || !holdSupported || !model.caps?.fullEffortRange, (v) => { r.legacyRange = v; P.setLegacyRange(v); model.levels.forEach((_, i) => refreshWarnings(i)); }));
+    const advanced = node('details', 'evd-v3-rider-advanced');
+    advanced.append(node('summary', '', 'Zaawansowane'),
+        node('p', 'evd-v3-muted', 'Niżej = słabsza pomoc przy lekkim nacisku. Zbyt niskie minimum może powodować terkot.'));
     for (const [key, label, aria] of [['iqMinLow', 'Minimalna asysta przy wolnym kręceniu', 'Minimum Iq przy ≤30 obr/min'], ['iqMinHigh', 'Minimalna asysta przy szybkim kręceniu', 'Minimum Iq przy ≥60 obr/min']]) {
-        grid.appendChild(slider({ id: `evdV3-${key}`, label, aria, technical: key === 'iqMinLow' ? 'Iq · do 30 obr/min' : 'Iq · od 60 obr/min',
+        advanced.appendChild(slider({ id: `evdV3-${key}`, label, aria, technical: key === 'iqMinLow' ? 'Iq · do 30 obr/min' : 'Iq · od 60 obr/min',
             help: key === 'iqMinLow' ? 'Minimum do 30 obr/min, dalej rośnie liniowo do wartości przy 60 obr/min. Procent odnosi się do 700 Iq; pozostałe limity nadal działają.' : 'Minimum od 60 obr/min. Procent odnosi się do 700 Iq; pozostałe limity nadal ograniczają prąd.',
             min: 0, max: P.RIDER_LIMITS.iqMinMax, step: 1, get: () => hold[key], set: (v) => { hold[key] = Math.round(v); },
             badge: (v) => `${String(P.iqPercent(v)).replace('.', ',')} % (${v} Iq)`, kind: 'minimum', disabled: !read || !holdSupported }));
     }
-    grid.appendChild(slider({ id: 'evdV3HoldTime', label: 'Wyłącz po … s bez nacisku', technical: 'Bez wpływu: decyduje obrót korby (60 obr/min: ok. 0,6 s)',
-        help: 'Silnik sam wyłącza asystę po ok. pół obrotu korby bez nacisku (od 40 obr/min) albo po całym obrocie przy wolniejszym kręceniu, najwyżej po 4 s. To ustawienie tego nie zmienia; zapisana wartość zostaje bez zmian.',
-        min: P.RIDER_LIMITS.tHoldMin / 10, max: P.RIDER_LIMITS.tHoldMax / 10, step: 0.1, get: () => hold.tHold100ms / 10,
-        set: (v) => { hold.tHold100ms = Math.round(v * 10); }, badge: (v) => `${fmtNum(v, 1)} s`, kind: 'timeout', disabled: true }));
     const errors = node('div', 'form-hint'); errors.id = 'evdV3RiderErrors';
     const actions = node('div', 'evd-v3-actions');
-    actions.append(button('Fabryczne na ekranie', 'btn btn-secondary btn-sm', () => { model.rider = model.rider.legacy ? P.factoryLegacyRider() : { ...P.factoryRider(), ...(model.caps?.softMin ? { hardMin: false } : {}), ...(model.caps?.fullEffortRange ? { legacyRange: false } : {}) }; riderEdited(); renderPanel(); }, { disabled: !read || !supported }),
+    actions.append(button('Fabryczne na ekranie', 'btn btn-secondary btn-sm', () => { model.rider = { ...P.factoryRider(), ...(model.rider.strengthWide ? { strengthWide: true } : {}) }; riderEdited(); renderPanel(); }, { disabled: !read || !supported }),
         button('Wyślij tylko rowerzystę (do wyłączenia)', 'btn btn-secondary btn-sm', () => { void writeRider(); }, { id: 'evdV3WriteRider', disabled: !read || !supported, title: 'Test: tylko RAM, zniknie po wyłączeniu. Na stałe: „Zapisz na rowerze” u góry.' }));
-    box.append(grid, errors, actions);
-    if (model.caps && !supported) box.appendChild(node('div', 'evd-v3-muted', 'Ten firmware nie obsługuje ustawień rowerzysty — podgląd fabryczny.'));
-    else if (!read) box.appendChild(node('div', 'evd-v3-muted', 'podgląd fabryczny — odczytaj ustawienia z roweru.'));
-    else if (!holdSupported) box.appendChild(node('div', 'evd-v3-muted', `Ten firmware nie obsługuje minimum asysty. C1: Iq_off ${r.lowAssistOffIq}, Iq_on ${r.lowAssistOnIq} — tylko do odczytu.`));
+    box.append(grid, advanced, errors, actions);
+    if (model.caps && !supported) box.appendChild(node('div', 'evd-v3-muted', P.RIDER_TOO_OLD));
+    else if (!read) box.appendChild(node('div', 'evd-v3-muted', 'Podgląd fabryczny — odczytaj ustawienia z roweru.'));
+    if (supported && P.riderOptionsActive(model.riderWire)) box.appendChild(node('div', 'evd-v3-muted', 'W silniku są włączone dawne opcje rowerzysty. Zapis wyłączy je i ustawi obecne działanie.'));
     return box;
 }
 
@@ -1172,7 +1136,6 @@ function refreshRiderState() {
 
 function riderEdited() {
     model.revision.rider++;
-    P.setLegacyRange(model.rider?.legacyRange === true);
     model.saveResult = null;
     markUnsavedInRam();
     refreshRiderState();
@@ -1235,24 +1198,23 @@ export function refreshCharts() {
     const forceText = el('evdV3ChartForceText'); if (forceText) forceText.textContent = `${model.chartForce} kg`;
 
     // (a) effort map, all five levels
-    const v2 = mapV2();
-    const tMax = P.effortOutput(0, cadence, model.levels[0], t0, v2).tMax;
+    const tMax = P.effortOutput(0, cadence, model.levels[0], t0).tMax;
     const xMax = Math.max(10, Math.ceil(tMax * 1.3 / 5) * 5);
     const effortSeries = model.levels.map((level, i) => ({
         label: `P${i + 1} ${P.MODES[level.mode].short}`,
         color: LEVEL_COLORS[i],
         width: i === model.chartLevel ? 3 : 1.5,
-        points: sample((f) => 100 * P.rideOutput(f, cadence, level, r, v2), xMax),
+        points: sample((f) => 100 * P.rideOutput(f, cadence, level, r), xMax),
     }));
     const sel = model.levels[model.chartLevel];
-    const selOut = P.effortOutput(tMax, cadence, sel, t0, v2);
+    const selOut = P.effortOutput(tMax, cadence, sel, t0);
     const yMaxEffort = Math.max(100, Math.ceil(Math.max(...effortSeries.flatMap((s) => s.points.map((p) => p[1]))) / 10) * 10);
     drawLineChart(el('evdV3ChartEffort'), {
         xLabel: `nacisk [kg] przy ${cadence} obr/min (T_max = ${fmtNum(tMax, 1)} kg)`, yLabel: 'prąd [% maks.]', yUnit: '%',
         xMax, yMax: yMaxEffort,
         series: [...effortSeries, {
             label: `P${model.chartLevel + 1} bez Assist (s·u)`, color: LEVEL_COLORS[model.chartLevel], dash: true, width: 1.5,
-            points: sample((f) => 100 * P.effortOutput(f, cadence, sel, t0, v2).base, xMax),
+            points: sample((f) => 100 * P.effortOutput(f, cadence, sel, t0).base, xMax),
         }],
         vlines: [
             { x: selOut.kneeKg, label: 'kolano', color: '#64748b' },
@@ -1263,8 +1225,7 @@ export function refreshCharts() {
     });
     const effortNote = el('evdV3ChartEffortNote');
     if (effortNote) {
-        effortNote.textContent = `${r.effortMap ? '' : 'MAPA WYŁĄCZONA — wykres pokazuje, co dałaby mapa po włączeniu. '}`
-            + `Poziom ${model.chartLevel + 1}: pełne wyjście przy ${fmtNum(selOut.fullKg, 1)} kg, kolano przy ${fmtNum(selOut.kneeKg, 1)} kg (${v2 ? 'mapa v2' : 'stara mapa, sufit 65%'}). Moc maks. nie jest rysowana (zależy od napięcia).`;
+        effortNote.textContent = `Poziom ${model.chartLevel + 1}: pełne wyjście przy ${fmtNum(selOut.fullKg, 1)} kg, kolano przy ${fmtNum(selOut.kneeKg, 1)} kg. Moc maks. nie jest rysowana (zależy od napięcia).`;
     }
 
     // (b) Start target vs force, selected level
@@ -1294,11 +1255,11 @@ export function refreshCharts() {
     });
 
     // (d) hold model minimum by cadence
-    const holdSeries = r.holdModel && r.iqMinHigh
+    const holdSeries = r.iqMinHigh
         ? [{ label: 'minimum Iq', color: '#0ea5e9', width: 3, points: sample((c) => P.holdMinimumIq(c, r), 120, 240) }]
         : [{ label: 'minimum asysty wyłączone / 0', color: '#64748b', width: 2, points: [[0, 0], [120, 0]] }];
-    if (r.holdModel && r.iqMinHigh) holdSeries.push({ label: 'przy lekkim nacisku (2 kg)', color: '#7dd3fc', width: 2, points: sample((c) => P.pressureMinimumIq(c, r, 2), 120, 240) });
-    if (r.holdModel) holdSeries.push({ label: 'czas bez nacisku [s × 10]', color: '#f59e0b', dash: true, width: 2, points: sample((c) => 10 * P.holdTimeoutS(c), 120, 240) });
+    if (r.iqMinHigh) holdSeries.push({ label: 'przy lekkim nacisku (2 kg)', color: '#7dd3fc', width: 2, points: sample((c) => P.pressureMinimumIq(c, r, 2), 120, 240) });
+    holdSeries.push({ label: 'czas bez nacisku [s × 10]', color: '#f59e0b', dash: true, width: 2, points: sample((c) => 10 * P.holdTimeoutS(c), 120, 240) });
     drawLineChart(el('evdV3ChartC1'), {
         xLabel: 'kadencja [obr/min]', yLabel: 'minimum [Iq]', xMax: 120, yMax: Math.max(80, Math.ceil((r.iqMinHigh + 20) / 20) * 20),
         bands: [{ y0: 15, y1: 60, color: 'rgba(148,163,184,0.18)', label: 'pasmo terkotu 15–60' }],
@@ -1348,9 +1309,7 @@ const LEVEL_LABELS = Object.freeze({
     carry: 'Dopych', range: 'Zakres', maxPowerW: 'Moc maks.', maxTorquePct: 'Moment maks.',
 });
 const RIDER_LABELS = Object.freeze({
-    riderStrengthX10kg: 'Twoja siła', mapV2: 'Nowa mapa nacisku', effortMap: 'Asysta wg wysiłku',
-    hardMin: 'Dawne minimum wspomagania', legacyRange: 'Dawny zakres trybów', holdModel: 'Bez terkotu', iqMinLow: 'Minimum przy wolnym kręceniu', iqMinHigh: 'Minimum przy szybkim kręceniu',
-    tHold100ms: 'Wyłącz po … s bez nacisku',
+    riderStrengthX10kg: 'Twoja siła', iqMinLow: 'Minimum przy wolnym kręceniu', iqMinHigh: 'Minimum przy szybkim kręceniu',
 });
 const SAVE_FLASH_WAIT_S = 20;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1395,6 +1354,7 @@ export function pendingChanges() {
     if (model.riderBaseline) {
         const fields = Object.keys(RIDER_LABELS).filter((k) => model.rider[k] !== model.riderBaseline[k]);
         if (fields.length) out.push(fields.map((k) => RIDER_LABELS[k]).join(', '));
+        if (P.riderOptionsActive(model.riderWire)) out.push('Rowerzysta: wyłączenie dawnych opcji');
     }
     if (boostDirty()) out.push(`Boost: ${Object.keys(BOOST_LABELS).filter((k) => model.boost[k] !== model.boostBaseline[k]).map((k) => BOOST_LABELS[k]).join(', ')}`);
     if (pressureDirty()) out.push('Progi nacisku');
@@ -1460,6 +1420,7 @@ export async function saveToBike() {
     const before = {
         levels: model.baseline ? P.cloneLevels(model.baseline) : null,
         rider: model.riderBaseline ? { ...model.riderBaseline } : null,
+        riderWire: model.riderWire ? { ...model.riderWire } : null,
         pressure: model.pressureBaseline,
         boost: model.boostBaseline ? { ...model.boostBaseline } : null,
     };
@@ -1471,7 +1432,7 @@ export async function saveToBike() {
         // A part edited during the save keeps the newer screen; its baseline keeps what the bike has.
         const newer = (part, same) => editedSince(save, part) && !same(model[part], save.values[part]);
         if (levelsChanged && !newer('levels', P.levelsEqual)) { model.levels = P.cloneLevels(save.values.levels); model.baseline = before.levels; }
-        if (riderChanged && !newer('rider', P.ridersEqual)) { model.rider = { ...save.values.rider }; model.riderBaseline = before.rider; }
+        if (riderChanged && !newer('rider', P.ridersEqual)) { model.rider = { ...save.values.rider }; model.riderBaseline = before.rider; model.riderWire = before.riderWire; }
         if (pressureChanged) model.pressureBaseline = before.pressure;
         if (boostChanged && !newer('boost', boostEqual)) { model.boost = { ...save.values.boost }; model.boostBaseline = before.boost; }
         model.save = null;
@@ -1528,7 +1489,7 @@ export async function saveToBike() {
             pressureChanged && !pressureRead.ok ? 'progów nacisku' : null, boostChanged && !model.readOk?.boost ? 'Boost' : null].filter(Boolean);
         if (missing.length) problems.push(`odczyt kontrolny ${missing.join(' i ')} nie powiódł się`);
         if (levelsChanged && model.readOk?.levels && !P.levelsEqual(model.baseline, save.values.levels)) problems.push('odczyt poziomów różni się od wysłanych');
-        if (riderChanged && model.readOk?.rider && !P.ridersEqual(model.riderBaseline, save.values.rider)) problems.push('odczyt rowerzysty różni się od wysłanego');
+        if (riderChanged && model.readOk?.rider && (!P.ridersEqual(model.riderBaseline, save.values.rider) || !P.riderWireCurrent(model.riderWire))) problems.push('odczyt rowerzysty różni się od wysłanego');
         if (pressureChanged && pressureRead.ok && pressureBack !== sentPressure) problems.push('odczyt progów nacisku różni się od wysłanych');
         if (boostChanged && model.readOk?.boost && saveOutcome(save).boostDiffers) problems.push('odczyt Boost różni się od wysłanego');
         if (problems.length) return fail(problems.join('; '));
@@ -1615,7 +1576,6 @@ export function renderPanel() {
     const root = el('evdV3Panel');
     if (!root) return;
     const advanced = isAdvanced();
-    P.setLegacyRange(model.rider?.legacyRange === true);
     syncV3PowerSource();
     syncViewToggle();
     root.dataset.view = model.view;
@@ -1655,12 +1615,11 @@ export async function discoverModel(limitMs) {
     const answer = clientFor().discover();
     model.caps = await (limitMs === undefined ? answer : within(answer, limitMs));
     P.setAssistCap(!!model.caps?.assistCap800);
-    P.setSoftMinimum(!!model.caps?.softMin);
     P.setBoostCapability(!!model.caps?.boost);
     if (!model.baseline) model.levels.forEach((level) => {
         if (level.mode === 3 && level.maxPowerW === previousSPlus) level.maxPowerW = P.modeDefaultPowerW(3);
     });
-    P.setFullEffortRange(!!model.caps?.fullEffortRange);
+    if (!v3RiderCanWrite()) { model.rider = P.factoryRider(); model.riderBaseline = null; model.riderWire = null; }
     model.discovered = true;
     return model.caps;
 }
@@ -1697,12 +1656,13 @@ export async function readModelFromBike() {
             addLog('ERR', notes[notes.length - 1]);
         }
     }
-    if (model.caps.rider) {
+    if (v3RiderCanWrite()) {
         try {
             const back = await clientFor().readRider(P.VIEW.CONFIGURED);
             if (epoch !== connectionEpoch || !state.isCanConnected) throw new Error('Połączenie zostało przerwane');
             if (!editedSince(model.save, 'rider')) model.rider = { ...back.rider };
             model.riderBaseline = { ...back.rider };
+            model.riderWire = { ...back.wire };
             model.generation = back.generation;
             model.readOk.rider = true;
             notes.push('Rowerzysta i sprzęt odczytane.');
@@ -1789,6 +1749,7 @@ export async function writeRider(values = model.rider) {
     }
     model.generation = result.generation;
     model.riderBaseline = sent;
+    model.riderWire = { flags: P.RIDER_WIRE_FLAGS, tHold100ms: P.RIDER_WIRE_T_HOLD };
     model.note = 'Zapisano „Rowerzysta i sprzęt” w RAM sterownika, odczyt kontrolny zgodny.';
     addLog('ACK', model.note);
     renderPanel();
@@ -1858,7 +1819,7 @@ export async function persistModel() {
     const epoch = connectionEpoch;
     const source = model.save ? { levels: model.baseline ?? model.levels, rider: model.riderBaseline ?? model.rider } : model;
     const levels = model.caps?.model ? P.cloneLevels(source.levels) : null;
-    const rider = model.caps?.rider ? { ...source.rider } : null;
+    const rider = v3RiderCanWrite() ? { ...source.rider } : null;
     const fail = (why) => { model.note = `Zapis trwały niepotwierdzony: ${why}`; addLog('ERR', model.note); renderPanel(); return false; };
     if ((levels && !model.readOk?.levels) || (rider && !model.readOk?.rider)) return fail('najpierw odczytaj ustawienia z roweru');
     try {
@@ -1881,7 +1842,7 @@ export async function persistModel() {
         }
         if (rider) {
             const back = await clientFor().readRider(P.VIEW.SAVED);
-            if (!P.ridersEqual(back.rider, rider)) return fail('odczyt zapisanych ustawień różni się od wysłanych');
+            if (!P.ridersEqual(back.rider, rider) || !P.riderWireCurrent(back.wire)) return fail('odczyt zapisanych ustawień różni się od wysłanych');
         }
         if (epoch !== connectionEpoch || !state.isCanConnected) return fail('połączenie przerwane');
         model.note = 'Zapis trwały potwierdzony odczytem.';
@@ -1952,14 +1913,16 @@ export function loadModelFromBackup(v3) {
         else { model.levels = P.cloneLevels(v3.levels); model.revision.levels++; loaded.push('poziomy V3'); }
     }
     if (v3?.rider) {
+        const old = v3.rider;
+        if (old.legacy || 'lowAssistOffIq' in old || 'lowAssistOnIq' in old) skipped.push('rowerzysta V3: dawny układ C1; pominięto dawne opcje');
+        else if (old.effortMap === false || old.mapV2 === false || old.holdModel === false || old.hardMin === true || old.legacyRange === true || (old.tHold100ms !== undefined && old.tHold100ms !== P.RIDER_WIRE_T_HOLD)) skipped.push('rowerzysta V3: pominięto włączone dawne opcje');
         const base = model.riderBaseline;
         // Only fields this bike's firmware reported; strengthWide says what the firmware can do.
         const rider = base && Object.fromEntries(Object.keys(base).map((key) => [key, key !== 'strengthWide' && v3.rider[key] !== undefined ? v3.rider[key] : base[key]]));
         const errors = base ? P.validateRider(rider) : [];
         if (!base) skipped.push('rowerzysta V3: najpierw odczytaj rower');
-        else if (!!base.legacy !== !!v3.rider.legacy) skipped.push('rowerzysta V3: kopia z innego typu firmware');
         else if (errors.length) skipped.push(`rowerzysta V3: ${errors.join('; ')}`);
-        else { model.rider = rider; model.revision.rider++; P.setLegacyRange(rider.legacyRange === true); loaded.push('rowerzysta V3'); }
+        else { model.rider = rider; model.revision.rider++; loaded.push('rowerzysta V3'); }
     }
     if (v3?.boost) {
         const errors = P.validateBoost(v3.boost);

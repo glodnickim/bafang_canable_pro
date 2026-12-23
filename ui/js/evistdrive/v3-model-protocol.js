@@ -9,9 +9,8 @@
 //   integration/roadmap/V3_NACISK_PODTRZYMANIE_20261115_PL.md) the same 26 bytes carry
 //   strength u16 | Iq_min at <= 30 rpm u16 | Iq_min at >= 60 rpm u16 | flags (bit 0 effort map,
 //   bit 1 hold model v2, bit 2 map v2, bit 3 retired LS experiment: ignored on read, zero on write) | t_hold in 100 ms (5..40; formerly a reserved zero byte), announced by
-//   capability bit 12 (LEAD-DEC-20261115-HOLD-FIX M3). Without bit 12 the firmware has the C1 layout
-//   (Iq_off / Iq_on, byte 7 reserved zero): this tool shows it, keeps Iq_off / Iq_on read-only and
-//   writes it back unchanged with the strength / effort-map edits.
+//   capability bit 12. This page requires bits 11,12,13,18,19 for rider reads and writes;
+//   older firmware gets a disabled factory preview. Writes always use flags 0x07 and t_hold 20.
 // Transport of the V3 config (0x6035 CAPS, 0x6036 block, 0x6037 control). No DOM; the only import
 // is the CRC-8 shared with the server (ui/boost-wire.js),
 // so the node tests load this file directly.
@@ -51,8 +50,6 @@ export const CAP_RIDER_MAP_V2 = 1 << 13;
 /** Firmware 0.709+: Asysta (mode ratio x Assist multiplier) capped at ASSIST_MAX_PCT
  *  (OWNER-DEC-20261118-ASSIST-800). Without the bit the controller applies the full x2. */
 export const CAP_ASSIST_800 = 1 << 14;
-// Retired ANGLE_LS capability: never request it on object 5 writes.
-const CAP_ANGLE_LS = 1 << 15;
 export const CAP_CARRY_V2 = 1 << 16;
 /** Firmware 0.756+: T0 (rider strength) up to 1350 = ~50 kg real at the 165 mm crank and the full
  *  sensor range in V3 (TQ01/TQ02). Without the bit the firmware refuses T0 > 600. */
@@ -99,15 +96,9 @@ export function carryLimits(level, carryV2) {
 export const ASSIST_MAX_PCT = 800;
 let assistCap = true; // factory preview = newest firmware; set from CAPS after a read
 export function setAssistCap(on) { assistCap = !!on; }
-let fullEffortRange = true;
-let legacyRange = false;
-export function setFullEffortRange(on) { fullEffortRange = !!on; }
-export function setLegacyRange(on) { legacyRange = !!on; }
 export const assistCapActive = () => assistCap;
 let boostCapability = true; // offline preview follows the newest firmware
 export function setBoostCapability(on) { boostCapability = !!on; }
-let softMinimum = true; // bit 18; factory preview = newest firmware
-export function setSoftMinimum(on) { softMinimum = !!on; }
 /** Transport declaration: one length byte > 8; the firmware staging buffer holds 90 B. */
 export const MAX_OBJECT_LEN = 90;
 
@@ -128,16 +119,16 @@ export const REASON_TEXT = Object.freeze({
 
 // Per mode: the firmware v3_model_defaults[] (ratio %, attack/release ms of the full scale,
 // internal profile values for start/carry) plus the plan defaults of 2026-11-14:
-// Max Power / Max Torque, the effort map (`s` = share of full scale at full effort, `eFull` =
-// effort at which the output reaches 100 %) and Start `fFullKg` (pedal force for the full
+// Max Power / Max Torque, the effort map (`s` = share of full scale at full effort),
+// and Start `fFullKg` (pedal force for the full
 // start target). Firmware stays the source of truth; the panel shows what it reads back.
 export const MODES = Object.freeze([
-    { id: 0, name: 'ECO', short: 'E', ratio: 95, attackMs: 3500, releaseMs: 2334, start: 40, carry: 20, powerPct: 50, torquePct: 80, s: 0.15, eFull: 1.0, fFullKg: 35 },
-    { id: 1, name: 'TRAIL', short: 'T', ratio: 215, attackMs: 2800, releaseMs: 1867, start: 60, carry: 70, powerPct: 75, torquePct: 100, s: 0.33, eFull: 1.0, fFullKg: 28 },
-    { id: 2, name: 'SPORT', short: 'S', ratio: 310, attackMs: 2200, releaseMs: 1467, start: 80, carry: 50, powerPct: 100, torquePct: 100, s: 0.47, eFull: 0.9, fFullKg: 24 },
-    { id: 3, name: 'SPORT+', short: 'S+', ratio: 525, attackMs: 1100, releaseMs: 734, start: 90, carry: 80, powerPct: 100, torquePct: 100, s: 0.77, eFull: 0.75, fFullKg: 20, progressive: true },
-    { id: 4, name: 'BOOST', short: 'B', ratio: 525, attackMs: 1300, releaseMs: 867, start: 80, carry: 50, powerPct: 100, torquePct: 100, s: 1.0, eFull: 0.6, fFullKg: 16 },
-    { id: 5, name: 'AUTO', short: 'AUTO', ratio: 215, attackMs: 2800, releaseMs: 1867, start: 60, carry: 60, powerPct: 75, torquePct: 100, s: 0.33, eFull: 1.0, fFullKg: 28 },
+    { id: 0, name: 'ECO', short: 'E', ratio: 95, attackMs: 3500, releaseMs: 2334, start: 40, carry: 20, powerPct: 50, torquePct: 80, s: 0.15, fFullKg: 35 },
+    { id: 1, name: 'TRAIL', short: 'T', ratio: 215, attackMs: 2800, releaseMs: 1867, start: 60, carry: 70, powerPct: 75, torquePct: 100, s: 0.33, fFullKg: 28 },
+    { id: 2, name: 'SPORT', short: 'S', ratio: 310, attackMs: 2200, releaseMs: 1467, start: 80, carry: 50, powerPct: 100, torquePct: 100, s: 0.47, fFullKg: 24 },
+    { id: 3, name: 'SPORT+', short: 'S+', ratio: 525, attackMs: 1100, releaseMs: 734, start: 90, carry: 80, powerPct: 100, torquePct: 100, s: 0.77, fFullKg: 20, progressive: true },
+    { id: 4, name: 'BOOST', short: 'B', ratio: 525, attackMs: 1300, releaseMs: 867, start: 80, carry: 50, powerPct: 100, torquePct: 100, s: 1.0, fFullKg: 16 },
+    { id: 5, name: 'AUTO', short: 'AUTO', ratio: 215, attackMs: 2800, releaseMs: 1867, start: 60, carry: 60, powerPct: 75, torquePct: 100, s: 0.33, fFullKg: 28 },
 ]);
 
 // Firmware (05dd914, OWNER-DEC-20261114): a mode's default Max Power is a share of the battery power
@@ -175,17 +166,18 @@ export function cloneLevels(levels) {
 
 // ---- rider and hardware (object 5) --------------------------------------------------------
 
-export const RIDER_FLAG_EFFORT_MAP = 0x01;
-export const RIDER_FLAG_HOLD_MODEL = 0x02;
-export const RIDER_FLAG_MAP_V2 = 0x04;
-// Accept this historical bit in a hold-layout reply, but never expose or send it.
-const RIDER_FLAG_ANGLE_LS = 0x08;
-export const RIDER_FLAG_HARD_MIN = 0x10;
-export const RIDER_FLAG_LEGACY_RANGE = 0x20;
-/** Firmware PH_CURRENT_MAX: the Iq scale the minimum percentages refer to. */
+// Fixed compatibility bytes; rider options no longer select control behaviour.
+export const RIDER_WIRE_FLAGS = 0x07;
+export const RIDER_WIRE_T_HOLD = 20;
+export const RIDER_REQUIRED_CAPS = CAP_RIDER | CAP_RIDER_HOLD | CAP_RIDER_MAP_V2 | CAP_SOFT_MIN | CAP_FULL_EFFORT_RANGE;
+export const RIDER_TOO_OLD = 'Ten silnik jest za stary dla tych ustawień: wgraj nowszą wersję.';
+export const riderSupported = (caps) => !!caps?.rider && (caps.caps & RIDER_REQUIRED_CAPS) === RIDER_REQUIRED_CAPS;
+export const riderOptionsActive = (wire) => !!wire && ((wire.flags & 0x37) !== RIDER_WIRE_FLAGS || wire.tHold100ms !== RIDER_WIRE_T_HOLD);
+export const riderWireCurrent = (wire) => !!wire && wire.flags === RIDER_WIRE_FLAGS && wire.tHold100ms === RIDER_WIRE_T_HOLD;
+/** Firmware PH_CURRENT_MAX: the current scale used by the minimum. */
 export const PHASE_CURRENT_MAX_IQ = 700;
 export const RIDER_LIMITS = Object.freeze({
-    strengthMin: 100, strengthMax: 1350, strengthMaxOld: 600,   /* T0 CLU/100 x10: 1350 = ~50 kg real (165 mm) only with CAP_RIDER_STRENGTH_WIDE; 600 = ~26 kg */ iqMinMax: 120, tHoldMin: 5, tHoldMax: 40,
+    strengthMin: 100, strengthMax: 1350, strengthMaxOld: 600,   /* T0 CLU/100 x10: 1350 = ~50 kg real (165 mm) only with CAP_RIDER_STRENGTH_WIDE; 600 = ~26 kg */ iqMinMax: 120,
 });
 /** Hold model cadence points: Iq_min low at <= 30 rpm, high at >= 60 rpm, linear in between. */
 export const HOLD_RPM_LOW = 30;
@@ -193,12 +185,7 @@ export const HOLD_RPM_HIGH = 60;
 export const HOLD_T_CAP_S = 4;
 
 export function factoryRider() {
-    return { riderStrengthX10kg: 600, iqMinLow: 28, iqMinHigh: 42, effortMap: true, holdModel: true, tHold100ms: 20, mapV2: true };
-}
-
-/** Factory object 5 of firmware before the hold model (C1 layout, no capability bit 12). */
-export function factoryLegacyRider() {
-    return { legacy: true, riderStrengthX10kg: 300, lowAssistOffIq: 40, lowAssistOnIq: 55, effortMap: true };
+    return { riderStrengthX10kg: 600, iqMinLow: 28, iqMinHigh: 42 };
 }
 
 export function validateRider(rider) {
@@ -206,27 +193,14 @@ export function validateRider(rider) {
     const intIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
     const strengthMax = rider?.strengthWide ? RIDER_LIMITS.strengthMax : RIDER_LIMITS.strengthMaxOld;
     if (!intIn(rider?.riderStrengthX10kg, RIDER_LIMITS.strengthMin, strengthMax)) errors.push(rider?.strengthWide ? 'Twoja siła: ok. 10–50 kg (wartość 100..1350)' : 'Twoja siła: ok. 10–26 kg (wartość 100..600; więcej wymaga nowszego firmware)');
-    if (rider?.legacy) {
-        if (!intIn(rider.lowAssistOffIq, 0, 200) || !intIn(rider.lowAssistOnIq, rider.lowAssistOffIq ?? 0, 250)) errors.push('C1 Iq_off/Iq_on poza zakresem starego firmware');
-        if (typeof rider.effortMap !== 'boolean') errors.push('Mapa wysiłku: wł./wył.');
-        return errors;
-    }
     if (!intIn(rider?.iqMinHigh, 0, RIDER_LIMITS.iqMinMax)) errors.push('Minimum Iq przy ≥60 obr/min: 0..120');
     if (!intIn(rider?.iqMinLow, 0, Number.isInteger(rider?.iqMinHigh) ? Math.min(rider.iqMinHigh, RIDER_LIMITS.iqMinMax) : RIDER_LIMITS.iqMinMax)) errors.push('Minimum Iq przy ≤30 obr/min: 0..120, nie więcej niż przy ≥60 obr/min');
-    if (!intIn(rider?.tHold100ms, RIDER_LIMITS.tHoldMin, RIDER_LIMITS.tHoldMax)) errors.push('Czas bez nacisku: 0,5..4,0 s');
-    if (typeof rider?.effortMap !== 'boolean') errors.push('Mapa wysiłku: wł./wył.');
-    if (typeof rider?.holdModel !== 'boolean') errors.push('Minimum asysty: wł./wył.');
-    if (rider?.mapV2 !== undefined && typeof rider.mapV2 !== 'boolean') errors.push('Nowa mapa nacisku: wł./wył.');
-    if (rider?.hardMin !== undefined && typeof rider.hardMin !== 'boolean') errors.push('Dawne minimum: wł./wył.');
-    if (rider?.legacyRange !== undefined && typeof rider.legacyRange !== 'boolean') errors.push('Dawny zakres: wł./wył.');
     return errors;
 }
 
 export function ridersEqual(a, b) {
-    if (!a || !b || !!a.legacy !== !!b.legacy) return false;
-    const keys = a.legacy ? ['riderStrengthX10kg', 'lowAssistOffIq', 'lowAssistOnIq', 'effortMap']
-        : ['riderStrengthX10kg', 'iqMinLow', 'iqMinHigh', 'effortMap', 'holdModel', 'tHold100ms', 'mapV2', 'hardMin', 'legacyRange'];
-    return keys.every((k) => a[k] === b[k]);
+    if (!a || !b) return false;
+    return ['riderStrengthX10kg', 'iqMinLow', 'iqMinHigh'].every((k) => a[k] === b[k]);
 }
 
 // ---- math -------------------------------------------------------------------------------
@@ -286,8 +260,6 @@ export function effectiveValues(level) {
 }
 
 // Effort map (plan: "Mapa wysiłku: definicja", LEAD-DEC-20261114-EFFORT-MAP-DEF).
-export const EFFORT_KNEE_X = 0.6;
-export const EFFORT_KNEE_U = 0.8;
 export const EFFORT_CADENCE_CAP = 150;
 export const EFFORT_CADENCE_ZERO = 190;
 
@@ -338,23 +310,16 @@ export function fullEffortNew(modeId) { return modeId === 4 ? BOOST_E_FULL_NEW :
 export function effortFull(level) {
     const mode = MODES[level.mode];
     const range = Number.isInteger(level.range) && level.range <= 100 ? level.range : 50;
-    return mode ? (fullEffortRange && !legacyRange ? fullEffortNew(mode.id) : mode.eFull) / multiplier(range) : null;
+    return mode ? fullEffortNew(mode.id) / multiplier(range) : null;
 }
 
-/** Firmware map v1 output full scale is V3_E2_FULL = 0.65 x P; map v2 (0.709+) reaches P. */
-export const MAP_V1_CEILING = 0.65;
-
-/** u(x). v1: linear to the knee (0.6 -> 0.8), then 0.5 slope. v2 (progressive): 0.6x to x = 0.5
- *  (u = 0.3), then 0.3 + 1.4 (x - 0.5). Both 1 from x >= 1. */
-export function effortCurve(x, mapV2 = false) {
+/** Progressive effort curve, always full scale at x >= 1. */
+export function effortCurve(x) {
     if (!(x > 0)) return 0;
     if (x >= 1) return 1;
-    if (mapV2) return x <= 0.5 ? 0.6 * x : 0.3 + 1.4 * (x - 0.5);
-    if (x <= EFFORT_KNEE_X) return x * (EFFORT_KNEE_U / EFFORT_KNEE_X);
-    return EFFORT_KNEE_U + (x - EFFORT_KNEE_X) * 0.5;
+    return x <= 0.5 ? 0.6 * x : 0.3 + 1.4 * (x - 0.5);
 }
-/** x where the curve changes slope. */
-export const effortKneeX = (mapV2 = false) => (mapV2 ? 0.5 : EFFORT_KNEE_X);
+export const effortKneeX = () => 0.5;
 
 /** Physical kg at which a level reaches full map output (x = 1) at a cadence. */
 export function fullEffortKg(cadenceRpm, level, t0Kg) {
@@ -363,23 +328,22 @@ export function fullEffortKg(cadenceRpm, level, t0Kg) {
 
 /**
  * Effort map output as a share of the allowed phase current P (0..1) for one level:
- *   x = (F / T_max) / e_full in control units (F given in physical kg), base = ceiling * s(mode) * u(x)
- *   (ceiling 0.65 for map v1, 1 for v2), then x Assist multiplier, capped by Max Torque. Max Power
+ *   x = (F / T_max) / e_full in control units (F given in physical kg), base = s(mode) * u(x), then x Assist multiplier, capped by Max Torque. Max Power
  *   also limits, but it depends on speed and battery voltage, so it is reported separately.
  *   tMax / fullKg / kneeKg are physical kg.
  */
-export function effortOutput(forceKg, cadenceRpm, level, t0Kg, mapV2 = false) {
+export function effortOutput(forceKg, cadenceRpm, level, t0Kg) {
     const mode = MODES[level.mode];
     const tMaxCtrl = tMaxKg(cadenceRpm, t0Kg);
     const eFull = effortFull(level);
     const x = tMaxCtrl > 0 ? (kgToCtrlKg(forceKg) / tMaxCtrl) / eFull : 0;
-    const u = effortCurve(x, mapV2);
-    const base = (mapV2 ? 1 : MAP_V1_CEILING) * mode.s * u;
+    const u = effortCurve(x);
+    const base = mode.s * u;
     const assisted = base * assistMultiplier(level);
     const cap = level.maxTorquePct / 100;
     return {
         tMax: ctrlKgToKg(tMaxCtrl), fullKg: ctrlKgToKg(tMaxCtrl * eFull),
-        kneeKg: ctrlKgToKg(tMaxCtrl * eFull * effortKneeX(mapV2)),
+        kneeKg: ctrlKgToKg(tMaxCtrl * eFull * effortKneeX()),
         eFull, x, u, base, assisted, cap, output: Math.min(assisted, cap), capped: assisted > cap,
     };
 }
@@ -393,7 +357,7 @@ export function startTarget(forceKg, level) {
     const mode = MODES[level.mode];
     if (!mode || level.start === 0) return 0;
     const fFull = mode.fFullKg / multiplier(level.start);
-    return MAP_V1_CEILING * (level.maxTorquePct / 100) * Math.min(1, kgToCtrlKg(Math.max(0, forceKg)) / fFull);
+    return 0.65 * (level.maxTorquePct / 100) * Math.min(1, kgToCtrlKg(Math.max(0, forceKg)) / fFull);
 }
 
 /** Physical kg for the full Kop (null when off). */
@@ -413,7 +377,7 @@ export function startFade(cadenceRpm) {
  * >= 60 rpm, linear in between (integer division like the firmware). 0 with the hold model off.
  */
 export function holdMinimumIq(cadenceRpm, rider) {
-    if (!rider.holdModel || !rider.iqMinHigh) return 0;
+    if (!rider.iqMinHigh) return 0;
     if (cadenceRpm <= HOLD_RPM_LOW) return rider.iqMinLow;
     if (cadenceRpm >= HOLD_RPM_HIGH) return rider.iqMinHigh;
     const c = Math.floor(cadenceRpm);
@@ -428,7 +392,7 @@ export const HOLD_MIN_FULL_CLU = 600;
 export function pressureMinimumIq(cadenceRpm, rider, forceKg = Infinity) {
     const min = holdMinimumIq(cadenceRpm, rider);
     const clu = Number.isFinite(forceKg) ? kgToCtrlKg(forceKg) * 100 : HOLD_MIN_FULL_CLU;
-    if (!softMinimum || cadenceRpm <= HOLD_RPM_LOW || clu >= HOLD_MIN_FULL_CLU) return min;
+    if (cadenceRpm <= HOLD_RPM_LOW || clu >= HOLD_MIN_FULL_CLU) return min;
     const blend = Math.min(30, cadenceRpm - HOLD_RPM_LOW) / 30;
     return min - (min / 3) * ((HOLD_MIN_FULL_CLU - clu) / HOLD_MIN_FULL_CLU) * blend;
 }
@@ -439,7 +403,6 @@ export function pressureMinimumIq(cadenceRpm, rider, forceKg = Infinity) {
  */
 export function holdOutput(requestIq, cadenceRpm, rider, forceKg = Infinity) {
     const min = pressureMinimumIq(cadenceRpm, rider, forceKg);
-    if (!softMinimum || rider.hardMin) return Math.max(requestIq, min);
     return min > 0 && requestIq < 2 * min ? min + requestIq / 2 : requestIq;
 }
 
@@ -447,8 +410,8 @@ export function holdOutput(requestIq, cadenceRpm, rider, forceKg = Infinity) {
 export const PRESSURE_FLOOR_KG = 1.5;
 
 /** effortOutput().output with the riding minimum added: what the motor gets at this pressure. */
-export function rideOutput(forceKg, cadenceRpm, level, rider, mapV2 = false) {
-    const map = effortOutput(forceKg, cadenceRpm, level, rider.riderStrengthX10kg / 10, mapV2);
+export function rideOutput(forceKg, cadenceRpm, level, rider) {
+    const map = effortOutput(forceKg, cadenceRpm, level, rider.riderStrengthX10kg / 10);
     if (forceKg < PRESSURE_FLOOR_KG || cadenceRpm <= 0) return map.output;
     const iq = holdOutput(map.assisted * PHASE_CURRENT_MAX_IQ, cadenceRpm, rider, forceKg);
     return Math.min(iq / PHASE_CURRENT_MAX_IQ, map.cap);
@@ -559,36 +522,19 @@ export function encodeModelWrite(firstLevel, levels, {
     return sealCrc(out);
 }
 
-/** Object 5 write (header index 0, count 1, stride 8, total_len 26). The hold layout requires
- *  capability bit 12, so a firmware without it refuses the write (reason 4) instead of misreading it;
- *  a legacy (C1) rider is written in the old layout with bit 11 only. */
-export function encodeRiderWrite(rider, { baseGeneration = 0xFFFF, requiredCaps } = {}) {
+/** Object 5 write: the current rider layout and fixed compatibility bytes. */
+export function encodeRiderWrite(rider, { baseGeneration = 0xFFFF } = {}) {
     const errors = validateRider(rider);
-    if (errors.length) throw new Error(`Rowerzysta i sprzęt: ${errors.join('; ')}`);
-    // Bit 2 (map v2) only for a firmware that announced it (rider.mapV2 defined): older firmware
-    // rejects unknown flag bits and the capability, so the write stays acceptable there.
-    // The retired LS experiment must never be enabled, including by a stale caller.
-    const caps = (requiredCaps ?? (rider.legacy ? CAP_RIDER
-        : (CAP_RIDER | CAP_RIDER_HOLD | (rider.mapV2 !== undefined ? CAP_RIDER_MAP_V2 : 0)
-            | (rider.hardMin !== undefined ? CAP_SOFT_MIN : 0) | (rider.legacyRange !== undefined ? CAP_FULL_EFFORT_RANGE : 0)))) & ~CAP_ANGLE_LS;
+    if (errors.length) throw new Error(`Rowerzysta: ${errors.join('; ')}`);
     const out = header(RIDER_LEN, {
-        objectId: OBJECT_RIDER, schemaVersion: RIDER_SCHEMA_VERSION, index: 0, count: 1, stride: RIDER_STRIDE, flags: 0, caps, generation: baseGeneration,
+        objectId: OBJECT_RIDER, schemaVersion: RIDER_SCHEMA_VERSION, index: 0, count: 1, stride: RIDER_STRIDE,
+        flags: 0, caps: RIDER_REQUIRED_CAPS, generation: baseGeneration,
     });
     const o = HEADER_LEN;
     out[o] = rider.riderStrengthX10kg & 0xFF; out[o + 1] = rider.riderStrengthX10kg >> 8;
-    if (rider.legacy) {
-        out[o + 2] = rider.lowAssistOffIq & 0xFF; out[o + 3] = rider.lowAssistOffIq >> 8;
-        out[o + 4] = rider.lowAssistOnIq & 0xFF; out[o + 5] = rider.lowAssistOnIq >> 8;
-        out[o + 6] = rider.effortMap ? RIDER_FLAG_EFFORT_MAP : 0;
-        out[o + 7] = 0;
-        return sealCrc(out);
-    }
     out[o + 2] = rider.iqMinLow & 0xFF; out[o + 3] = rider.iqMinLow >> 8;
     out[o + 4] = rider.iqMinHigh & 0xFF; out[o + 5] = rider.iqMinHigh >> 8;
-    out[o + 6] = (rider.effortMap ? RIDER_FLAG_EFFORT_MAP : 0) | (rider.holdModel ? RIDER_FLAG_HOLD_MODEL : 0)
-        | (rider.mapV2 ? RIDER_FLAG_MAP_V2 : 0)
-        | (rider.hardMin === true ? RIDER_FLAG_HARD_MIN : 0) | (rider.legacyRange === true ? RIDER_FLAG_LEGACY_RANGE : 0);
-    out[o + 7] = rider.tHold100ms;
+    out[o + 6] = RIDER_WIRE_FLAGS; out[o + 7] = RIDER_WIRE_T_HOLD;
     return sealCrc(out);
 }
 
@@ -687,41 +633,21 @@ export function decodeModelObject(bytes) {
     };
 }
 
-/** Decode an object 5 reply (26 B). holdLayout = the firmware announced capability bit 12; without
- *  it the reply is the C1 layout (legacy rider). Reserved bits / bytes set = defect. */
-export function decodeRiderObject(bytes, { holdLayout = true } = {}) {
+/** Decode current object 5; historical options stay separate from editable values. */
+export function decodeRiderObject(bytes) {
     const totalLen = checkHeader(bytes, OBJECT_RIDER, 'rowerzysty');
     if (bytes[3] !== RIDER_SCHEMA_VERSION) throw new Error(`nieznana wersja obiektu 5: ${bytes[3]}`);
     if (totalLen !== RIDER_LEN || bytes[6] !== 0 || bytes[7] !== 1 || bytes[8] !== RIDER_STRIDE) throw new Error('zły nagłówek obiektu 5');
     const o = HEADER_LEN;
-    const flags = bytes[o + 6];
-    if (!holdLayout) {
-        if ((flags & ~RIDER_FLAG_EFFORT_MAP) !== 0 || bytes[o + 7] !== 0) throw new Error('obiekt 5: ustawione zarezerwowane bity');
-        const legacy = {
-            legacy: true, riderStrengthX10kg: u16(bytes, o), lowAssistOffIq: u16(bytes, o + 2), lowAssistOnIq: u16(bytes, o + 4),
-            effortMap: (flags & RIDER_FLAG_EFFORT_MAP) !== 0,
-        };
-        const legacyErrors = validateRider(legacy);
-        if (legacyErrors.length) throw new Error(`Obiekt 5 w odpowiedzi jest niepoprawny: ${legacyErrors.join('; ')}`);
-        return { view: bytes[9], rider: legacy, caps: u32(bytes, 10), generation: u16(bytes, 14) };
-    }
-    if ((flags & ~(RIDER_FLAG_EFFORT_MAP | RIDER_FLAG_HOLD_MODEL | RIDER_FLAG_MAP_V2 | RIDER_FLAG_ANGLE_LS | RIDER_FLAG_HARD_MIN | RIDER_FLAG_LEGACY_RANGE)) !== 0) throw new Error('obiekt 5: ustawione zarezerwowane bity');
+    const wire = { flags: bytes[o + 6], tHold100ms: bytes[o + 7] };
+    if (wire.flags & ~0x3F) throw new Error('obiekt 5: ustawione zarezerwowane bity');
+    if (wire.tHold100ms < 5 || wire.tHold100ms > 40) throw new Error('obiekt 5: czas bez nacisku poza zakresem');
     const caps = u32(bytes, 10);
-    const rider = {
-        riderStrengthX10kg: u16(bytes, o), iqMinLow: u16(bytes, o + 2), iqMinHigh: u16(bytes, o + 4),
-        effortMap: (flags & RIDER_FLAG_EFFORT_MAP) !== 0, holdModel: (flags & RIDER_FLAG_HOLD_MODEL) !== 0,
-        tHold100ms: bytes[o + 7],
-    };
-    // Map v2 exists only on firmware announcing capability bit 13 (or reporting the bit itself).
-    if ((caps & CAP_RIDER_MAP_V2) !== 0 || (flags & RIDER_FLAG_MAP_V2) !== 0) rider.mapV2 = (flags & RIDER_FLAG_MAP_V2) !== 0;
-    // Historical flag bit 3 is intentionally ignored regardless of advertised CAPS.
-    if ((caps & CAP_SOFT_MIN) !== 0 || (flags & RIDER_FLAG_HARD_MIN) !== 0) rider.hardMin = (flags & RIDER_FLAG_HARD_MIN) !== 0;
-    if ((caps & CAP_FULL_EFFORT_RANGE) !== 0 || (flags & RIDER_FLAG_LEGACY_RANGE) !== 0) rider.legacyRange = (flags & RIDER_FLAG_LEGACY_RANGE) !== 0;
-    // Wide strength range only on firmware announcing bit 17 (not a wire field: validation only).
+    const rider = { riderStrengthX10kg: u16(bytes, o), iqMinLow: u16(bytes, o + 2), iqMinHigh: u16(bytes, o + 4) };
     if ((caps & CAP_RIDER_STRENGTH_WIDE) !== 0) rider.strengthWide = true;
     const errors = validateRider(rider);
     if (errors.length) throw new Error(`Obiekt 5 w odpowiedzi jest niepoprawny: ${errors.join('; ')}`);
-    return { view: bytes[9], rider, caps, generation: u16(bytes, 14) };
+    return { view: bytes[9], rider, wire, caps, generation: u16(bytes, 14) };
 }
 
 /** CAPS (0x6035, 30 B format 2). Returns null for anything that is not a valid CAPS frame. */
@@ -807,8 +733,7 @@ export function createModelClient(transport) {
         if (!caps.modelWritable) return { ok: false, reason: 4, text: 'Firmware zgłasza model tylko do odczytu.' };
         return null;
     };
-    const blockedRider = () => (caps?.rider ? null
-        : { ok: false, reason: 4, text: 'Firmware nie zgłasza obsługi ustawień rowerzysty (bit 11) — zapis zablokowany.' });
+    const blockedRider = () => riderSupported(caps) ? null : { ok: false, reason: 4, text: RIDER_TOO_OLD };
     const failure = (result) => ({
         ok: false, reason: result.reason, index: result.index,
         text: result.text && result.reason === undefined ? result.text
@@ -860,23 +785,17 @@ export function createModelClient(transport) {
             return { ok: true, saved: back.saved };
         },
         async readRider(view = VIEW.CONFIGURED) {
-            if (!caps?.rider) throw new Error('Firmware nie obsługuje ustawień rowerzysty (obiekt 5)');
-            return decodeRiderObject(await transport.read(buildReadRequest(0, view, OBJECT_RIDER)), { holdLayout: !!caps.riderHold });
+            if (!riderSupported(caps)) throw new Error(RIDER_TOO_OLD);
+            return decodeRiderObject(await transport.read(buildReadRequest(0, view, OBJECT_RIDER)));
         },
         async writeRider(rider, { baseGeneration = 0xFFFF } = {}) {
             const blocked = blockedRider();
             if (blocked) return blocked;
-            if (!!rider.legacy === !!caps.riderHold) {
-                return { ok: false, reason: 4, text: caps.riderHold ? 'Firmware ma minimum asysty (bit 12): odczytaj ustawienia ponownie.' : 'Firmware bez minimum asysty (brak bitu 12): wgraj nowe firmware, aby ustawić minimum i czas bez nacisku.' };
-            }
-            if ((rider.hardMin !== undefined && !caps.softMin) || (rider.legacyRange !== undefined && !caps.fullEffortRange)) {
-                return { ok: false, reason: 4, text: 'Firmware nie obsługuje ustawionych opcji rowerzysty: odczytaj ustawienia ponownie.' };
-            }
             const result = await transport.write(encodeRiderWrite(rider, { baseGeneration }));
             if (!result.ok) return failure(result);
             const back = await this.readRider(VIEW.CONFIGURED).catch((error) => ({ error }));
             if (back.error) return { ok: false, text: `Zapis przyjęty, ale odczyt kontrolny się nie udał: ${back.error.message}` };
-            if (!ridersEqual(back.rider, rider)) return { ok: false, text: 'Odczyt kontrolny różni się od wysłanych wartości.', readback: back };
+            if (!ridersEqual(back.rider, rider) || !riderWireCurrent(back.wire)) return { ok: false, text: 'Odczyt kontrolny różni się od wysłanych wartości.', readback: back };
             return { ok: true, generation: back.generation };
         },
         async control(op, arg = 0, expectedGeneration = 0xFFFF) {

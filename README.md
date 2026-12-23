@@ -6,6 +6,13 @@
  - Canable with STM32F072 or STM32G431 processor and candlelight firmware ([Ebay](https://www.ebay.com/itm/156316405598),[Aliexpress](https://pl.aliexpress.com/item/1005006029234562.html))
  - 5 pin Cable with male and famale plugs ([Ebay](https://www.ebay.com/itm/197421023105),[Aliexpress](https://pl.aliexpress.com/item/1005005307670708.html))
 
+## v1.0.40
+
+Sekcja „Rowerzysta” ma siłę i dwa minima w zwijanych ustawieniach „Zaawansowane”.
+Mapa i podtrzymanie zawsze używają obecnego działania. Zapis usuwa dawne opcje
+z silnika; samo odczytanie lub wczytanie kopii niczego nie wysyła. Ustawienia
+rowerzysty wymagają firmware z bitami możliwości 11, 12, 13, 18 i 19 (0.761+).
+
 ## v1.0.39
 
 - Po wgraniu wyświetlacza silnik nie powinien już milczeć do odłączenia baterii. Gdy rower straci zasilanie w końcówce wgrywania, CANable przestaje trzymać bootloader silnika i pozwala mu się uruchomić.

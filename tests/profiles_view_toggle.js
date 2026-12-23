@@ -175,9 +175,9 @@ mod.registerHooks({
     panel.setProfilesView('advanced');
     const riderPreview = byId('evdV3Rider');
     check('advanced: retired angle LS absent before read', !byId('evdV3AngleLs'));
-    check('rider factory preview has all disabled fields', riderPreview.all((n) => n.tagName === 'INPUT').length === 9
+    check('rider factory preview has all disabled fields', riderPreview.all((n) => n.tagName === 'INPUT').length === 3
         && riderPreview.all((n) => n.tagName === 'INPUT').every((n) => n.disabled)
-        && /podgląd fabryczny/.test(riderPreview.textContent));
+        && /podgląd fabryczny/i.test(riderPreview.textContent));
     panel.setProfilesView('simple');
 
     // ---- Moc maks. follows the battery power (P1 current x system voltage) ----
@@ -210,7 +210,7 @@ mod.registerHooks({
     S.ebicsReceivedBanks = [true];
     panel._modelForTests.baseline = P.cloneLevels(panel._modelForTests.levels);
     panel._modelForTests.riderBaseline = { ...panel._modelForTests.rider };
-    panel._modelForTests.caps = { model: true, modelWritable: true, rider: true, riderHold: true };
+    panel._modelForTests.caps = { model: true, modelWritable: true, rider: true, caps: P.RIDER_REQUIRED_CAPS, riderHold: true };
 
     // A control's identity: id, else aria-label, else button text.
     const controls = () => root.all((n) => ['BUTTON', 'INPUT', 'SELECT'].includes(n.tagName) && !n.classList.contains('ebics-help'))
@@ -296,7 +296,7 @@ mod.registerHooks({
     // The retired LS experiment must not appear even on firmware that still advertises bit 15.
     const savedRider = { ...panel._modelForTests.rider };
     for (const bits of [0, 0x8000]) {
-        panel._modelForTests.caps.caps = bits;
+        panel._modelForTests.caps.caps = P.RIDER_REQUIRED_CAPS | bits;
         for (const view of ['simple', 'advanced']) {
             panel.setProfilesView(view);
             check(`retired LS absent: CAPS bit 15=${bits ? 1 : 0}, ${view}`, !byId('evdV3AngleLs')
@@ -312,7 +312,7 @@ mod.registerHooks({
     panel.renderPanel();
     const advanced = new Set(controls());
     const required = [
-        'BUTTON:evdV3WriteRider', 'INPUT:evdV3EffortMap', 'INPUT:evdV3HoldModel', 'INPUT:evdV3-iqMinLow', 'INPUT:evdV3-iqMinHigh',
+        'BUTTON:evdV3WriteRider', 'INPUT:evdV3-iqMinLow', 'INPUT:evdV3-iqMinHigh',
         'BUTTON:Fabryczne na ekranie', 'BUTTON:evdV3WritePressure', 'SELECT:evdV3ChartLevel', 'INPUT:evdV3ChartCadence', 'INPUT:evdV3ChartForce',
         'BUTTON:Otwórz: Torque', 'BUTTON:Otwórz: Limits', 'BUTTON:Otwórz: System', 'BUTTON:Otwórz: Walk',
     ];
@@ -329,7 +329,7 @@ mod.registerHooks({
     const missing = required.filter((k) => !advanced.has(k));
     check(`advanced holds every action (${required.length} checked)`, missing.length === 0, JSON.stringify(missing));
     const rider = byId('evdV3Rider');
-    check('rider has four live SVG charts', rider.all((n) => n.tagName === 'SVG' && n.getAttribute('class') === 'evd-rider-chart').length === 4);
+    check('rider has three live SVG charts', rider.all((n) => n.tagName === 'SVG' && n.getAttribute('class') === 'evd-rider-chart').length === 3);
     for (const [id, value, pathIndex] of [['evdV3RiderStrength', 15, 0], ['evdV3-iqMinLow', 20, 0], ['evdV3-iqMinHigh', 60, 0]]) {
         const input = byId(id);
         const chart = input.parent.parent.all((n) => n.tagName === 'SVG')[0];
@@ -338,7 +338,8 @@ mod.registerHooks({
         input.value = String(value); input.dispatch('input');
         check(`${id}: chart updates`, path.getAttribute('d') !== before);
     }
-    check('hold time is shown but greyed out (no effect in the motor)', byId('evdV3HoldTime')?.disabled === true);
+    check('removed rider controls are absent', ['evdV3HoldTime','evdV3EffortMap','evdV3MapV2','evdV3HoldModel','evdV3HardMin','evdV3LegacyRange'].every((id)=>!byId(id)));
+    check('minimums are in collapsed advanced section', rider.all((n)=>n.tagName==='DETAILS' && n.className==='evd-v3-rider-advanced' && !n.open).length===1);
     const css = require('fs').readFileSync(path.join(__dirname, '..', 'ui', 'style.css'), 'utf8');
     check('rider layout can shrink at 375 px', /\.evd-v3-rider-grid\s*\{[^}]*minmax\(min\(100%,\s*280px\)/.test(css)
         && /\.evd-rider-chart\s*\{[^}]*max-width:\s*100%/.test(css));
@@ -377,26 +378,26 @@ mod.registerHooks({
     {
         const M = panel._modelForTests;
         M.readOk = { levels: true, rider: true };
-        const capsLs = { model: false, rider: true, riderHold: true, riderMapV2: true, persistState: 0 };
-        const base = { ...P.factoryRider(), holdModel: false };
+        const capsLs = { model: false, rider: true, caps: P.RIDER_REQUIRED_CAPS, riderHold: true, riderMapV2: true, persistState: 0 };
+        const base = { ...P.factoryRider(), iqMinLow: 20 };
         const calls = [];
         let readThrows = true;
         M.client = {
             async discover() { calls.push('caps'); return capsLs; },
-            async writeRider(r) { calls.push(`writeRider ${r.holdModel}`); return { ok: true, generation: 11 }; },
+            async writeRider(r) { calls.push(`writeRider ${r.iqMinLow}`); return { ok: true, generation: 11 }; },
             async persist() { calls.push('persist'); return { ok: true, generation: 12 }; },
-            async readRider(view) { calls.push('readRider'); if (readThrows && view !== P.VIEW.SAVED) throw new Error('timeout'); return { rider: { ...base, holdModel: true }, generation: 12 }; },
+            async readRider(view) { calls.push('readRider'); if (readThrows && view !== P.VIEW.SAVED) throw new Error('timeout'); return { rider: { ...base, iqMinLow: 25 }, wire: { flags: 7, tHold100ms: 20 }, generation: 12 }; },
         };
         M.caps = capsLs; M.baseline = P.cloneLevels(M.levels); M.pressureBaseline = null; S.lastBanks = null;
         M.rider = { ...base }; M.riderBaseline = { ...base };
         globalThis.__evdSocketReady = true;
         panel.renderPanel();
-        M.rider.holdModel = true;
+        M.rider.iqMinLow = 25;
         const failed = await panel.saveToBike();
         check('readback throws -> save not reported as saved', failed === false && M.saveResult?.ok === false && /niepotwierdzony/.test(M.saveResult.text)
-            && calls.includes('writeRider true') && calls.includes('readRider'), JSON.stringify([M.saveResult, calls]));
+            && calls.includes('writeRider 25') && calls.includes('readRider'), JSON.stringify([M.saveResult, calls]));
         readThrows = false; M.readOk.rider = true;
-        M.rider = { ...base, holdModel: true }; M.riderBaseline = { ...base }; M.saveResult = null; M.saving = null;
+        M.rider = { ...base, iqMinLow: 25 }; M.riderBaseline = { ...base }; M.saveResult = null; M.saving = null;
         const ok = await panel.saveToBike();
         check('fresh readback ok -> saved and checked', ok === true && M.saveResult?.ok === true && /sprawdzono odczytem/.test(M.saveResult.text), JSON.stringify(M.saveResult));
         globalThis.__evdSocketReady = false;
@@ -406,8 +407,8 @@ mod.registerHooks({
     {
         const M = panel._modelForTests;
         M.readOk = { levels: true, rider: true };
-        const capsAll = { model: true, modelWritable: true, rider: true, riderHold: true, riderMapV2: true, persistState: 0 };
-        const base = { ...P.factoryRider(), holdModel: false };
+        const capsAll = { model: true, modelWritable: true, rider: true, caps: P.RIDER_REQUIRED_CAPS, riderHold: true, riderMapV2: true, persistState: 0 };
+        const base = { ...P.factoryRider(), iqMinLow: 20 };
         const calls = [];
         let riderFails = true;
         let bikeLevels = P.factoryLevels();
@@ -417,7 +418,7 @@ mod.registerHooks({
             async write(first, levels) { calls.push(`write ${first} ${levels.length}`); bikeLevels = P.cloneLevels(levels); return { ok: true, generation: 21 }; },
             async read() { return { levels: P.cloneLevels(bikeLevels), generation: 21, rangeKnown: true, schemaVersion: 2 }; },
             async writeRider(r) { calls.push('writeRider'); if (riderFails) return { ok: false, text: 'odrzucone' }; bikeRider = { ...r }; return { ok: true, generation: 22 }; },
-            async readRider() { return { rider: { ...bikeRider }, generation: 22 }; },
+            async readRider() { return { rider: { ...bikeRider }, wire: { flags: 7, tHold100ms: 20 }, generation: 22 }; },
             async persist() { calls.push('persist'); return { ok: true, generation: 23 }; },
         };
         M.caps = capsAll; S.lastBanks = null; M.pressureBaseline = null; M.saveResult = null; M.saving = null;
@@ -426,11 +427,11 @@ mod.registerHooks({
         globalThis.__evdSocketReady = true;
         panel.renderPanel();
         M.levels[0].assist = M.levels[0].assist === 70 ? 60 : 70;
-        M.rider.holdModel = true;
+        M.rider.iqMinLow = 25;
         const partial = await panel.saveToBike();
         check('partial save reported explicitly', partial === false && M.saveResult?.partial === true
             && /Zapis częściowy: poziomy zapisane w RAM, rowerzysta nie/.test(M.saveResult.text), JSON.stringify(M.saveResult));
-        check('partial save: levels baseline not advanced (still pending)', panel.pendingChanges().some((t) => t.startsWith('P1')) && panel.pendingChanges().some((t) => t.includes('Bez terkotu')), JSON.stringify(panel.pendingChanges()));
+        check('partial save: levels baseline not advanced (still pending)', panel.pendingChanges().some((t) => t.startsWith('P1')) && panel.pendingChanges().some((t) => t.includes('Minimum przy wolnym kręceniu')), JSON.stringify(panel.pendingChanges()));
         const bar = () => byId('evdV3SaveBar');
         check('error stays visible next to pending changes', bar().classList.contains('is-error') && /Zapis częściowy/.test(bar().textContent) && /Niezapisane zmiany/.test(bar().textContent), bar().textContent);
         riderFails = false; calls.length = 0;
@@ -444,8 +445,8 @@ mod.registerHooks({
     {
         const M = panel._modelForTests;
         M.readOk = { levels: true, rider: true };
-        const capsAll = { model: true, modelWritable: true, rider: true, riderHold: true, riderMapV2: true, persistState: 0 };
-        const base = { ...P.factoryRider(), holdModel: false };
+        const capsAll = { model: true, modelWritable: true, rider: true, caps: P.RIDER_REQUIRED_CAPS, riderHold: true, riderMapV2: true, persistState: 0 };
+        const base = { ...P.factoryRider(), iqMinLow: 20 };
         const oldLevels = P.factoryLevels();
         let bikeIgnoresWrites = true;
         let bikeLevels = P.cloneLevels(oldLevels);
@@ -455,8 +456,8 @@ mod.registerHooks({
             async discover() { return capsAll; },
             async write(first, levels) { sentLog.push({ assist: levels[0].assist }); if (!bikeIgnoresWrites) bikeLevels = P.cloneLevels(levels); return { ok: true, generation: 41 }; },
             async read() { return { levels: P.cloneLevels(bikeLevels), generation: 41, rangeKnown: true, schemaVersion: 2 }; },
-            async writeRider(r) { sentLog.push({ holdModel: r.holdModel }); if (!bikeIgnoresWrites) bikeRider = { ...r }; return { ok: true, generation: 42 }; },
-            async readRider() { return { rider: { ...bikeRider }, generation: 42 }; },
+            async writeRider(r) { sentLog.push({ iqMinLow: r.iqMinLow }); if (!bikeIgnoresWrites) bikeRider = { ...r }; return { ok: true, generation: 42 }; },
+            async readRider() { return { rider: { ...bikeRider }, wire: { flags: 7, tHold100ms: 20 }, generation: 42 }; },
             async persist() { return { ok: true, generation: 43 }; },
         };
         M.caps = capsAll; S.lastBanks = null; M.pressureBaseline = null; M.saveResult = null; M.saving = null;
@@ -466,16 +467,16 @@ mod.registerHooks({
         panel.renderPanel();
         const editedAssist = oldLevels[0].assist === 70 ? 60 : 70;
         M.levels[0].assist = editedAssist;
-        M.rider.holdModel = true;
+        M.rider.iqMinLow = 25;
         const res = await panel.saveToBike();
         check('old values read back -> save failed', res === false && M.saveResult?.ok === false && /różni się/.test(M.saveResult.text), JSON.stringify(M.saveResult));
         check('old values read back -> edited level still on screen', M.levels[0].assist === editedAssist);
-        check('old values read back -> edited rider still on screen', M.rider.holdModel === true);
-        check('old values read back -> edits pending', panel.pendingChanges().some((t) => t.startsWith('P1')) && panel.pendingChanges().some((t) => t.includes('Bez terkotu')), JSON.stringify(panel.pendingChanges()));
-        check('old values read back -> baseline = pre-save (old) values', M.baseline[0].assist === oldLevels[0].assist && M.riderBaseline.holdModel === false);
+        check('old values read back -> edited rider still on screen', M.rider.iqMinLow === 25);
+        check('old values read back -> edits pending', panel.pendingChanges().some((t) => t.startsWith('P1')) && panel.pendingChanges().some((t) => t.includes('Minimum przy wolnym kręceniu')), JSON.stringify(panel.pendingChanges()));
+        check('old values read back -> baseline = pre-save (old) values', M.baseline[0].assist === oldLevels[0].assist && M.riderBaseline.iqMinLow === 20);
         bikeIgnoresWrites = false; sentLog.length = 0;
         const retry = await panel.saveToBike();
-        check('retry sends the edit again and confirms it', retry === true && sentLog.some((e) => e.assist === editedAssist) && sentLog.some((e) => e.holdModel === true)
+        check('retry sends the edit again and confirms it', retry === true && sentLog.some((e) => e.assist === editedAssist) && sentLog.some((e) => e.iqMinLow === 25)
             && M.saveResult?.ok === true && panel.pendingChanges().length === 0, JSON.stringify([sentLog, M.saveResult]));
         globalThis.__evdSocketReady = false;
     }
@@ -484,11 +485,11 @@ mod.registerHooks({
     {
         const M = panel._modelForTests;
         M.readOk = { levels: true, rider: true };
-        const base = { ...P.factoryRider(), holdModel: false };
+        const base = { ...P.factoryRider(), iqMinLow: 20 };
         const oldLevels = P.factoryLevels();
         const run = async (name, { riderReadThrows = false, persistState = 0 }) => {
             M.readOk = { levels: true, rider: true };
-            const caps = { model: true, modelWritable: true, rider: true, riderHold: true, riderMapV2: true, persistState };
+            const caps = { model: true, modelWritable: true, rider: true, caps: P.RIDER_REQUIRED_CAPS, riderHold: true, riderMapV2: true, persistState };
             let bikeLevels = P.cloneLevels(oldLevels);
             let bikeRider = { ...base };
             const sentLog = [];
@@ -497,7 +498,7 @@ mod.registerHooks({
                 async write(first, levels) { sentLog.push('levels'); bikeLevels = P.cloneLevels(levels); return { ok: true, generation: 51 }; },
                 async read() { return { levels: P.cloneLevels(bikeLevels), generation: 51, rangeKnown: true, schemaVersion: 2 }; },
                 async writeRider(r) { sentLog.push('rider'); bikeRider = { ...r }; return { ok: true, generation: 52 }; },
-                async readRider(view) { if (riderReadThrows && !caps.retry && view !== P.VIEW.SAVED) throw new Error('timeout'); return { rider: { ...bikeRider }, generation: 52 }; },
+                async readRider(view) { if (riderReadThrows && !caps.retry && view !== P.VIEW.SAVED) throw new Error('timeout'); return { rider: { ...bikeRider }, wire: { flags: 7, tHold100ms: 20 }, generation: 52 }; },
                 async persist() { return { ok: true, generation: 53 }; },
             };
             globalThis.__evdBankWrite = () => { sentLog.push('bank'); return { ok: true }; };
@@ -511,13 +512,13 @@ mod.registerHooks({
             panel.renderPanel();
             M.pressureBaseline = JSON.stringify(S.lastBanks[0].levels.map((lv) => [lv.minimum_pedal_load_kg, lv.riding_minimum_pedal_load_kg]));
             const editedAssist = oldLevels[0].assist === 70 ? 60 : 70;
-            M.levels[0].assist = editedAssist; M.rider.holdModel = true; S.lastBanks[0].levels[0].minimum_pedal_load_kg = 5;
+            M.levels[0].assist = editedAssist; M.rider.iqMinLow = 25; S.lastBanks[0].levels[0].minimum_pedal_load_kg = 5;
             const res = await panel.saveToBike();
             const firstText = M.saveResult?.text || '';
             const pend = panel.pendingChanges();
             check(`${name}: save not confirmed`, res === false && M.saveResult?.ok === false, JSON.stringify(M.saveResult));
-            check(`${name}: every edit still on screen`, M.levels[0].assist === editedAssist && M.rider.holdModel === true && S.lastBanks[0].levels[0].minimum_pedal_load_kg === 5);
-            check(`${name}: every edit still pending`, pend.some((t) => t.startsWith('P1')) && pend.some((t) => t.includes('Bez terkotu')) && pend.includes('Progi nacisku'), JSON.stringify(pend));
+            check(`${name}: every edit still on screen`, M.levels[0].assist === editedAssist && M.rider.iqMinLow === 25 && S.lastBanks[0].levels[0].minimum_pedal_load_kg === 5);
+            check(`${name}: every edit still pending`, pend.some((t) => t.startsWith('P1')) && pend.some((t) => t.includes('Minimum przy wolnym kręceniu')) && pend.includes('Progi nacisku'), JSON.stringify(pend));
             caps.retry = true; caps.persistState = 0; sentLog.length = 0; M.readOk = { levels: true, rider: true };
             const again = await panel.saveToBike();
             check(`${name}: retry sends all three and confirms`, again === true && ['levels', 'rider', 'bank'].every((k) => sentLog.includes(k)) && panel.pendingChanges().length === 0,
@@ -536,8 +537,8 @@ mod.registerHooks({
     {
         const M = panel._modelForTests;
         M.readOk = { levels: true, rider: true };
-        const capsRider = { model: false, rider: true, riderHold: true, riderMapV2: true, persistState: 0 };
-        M.client = { async discover() { return capsRider; }, async readRider() { return { rider: { ...M.rider }, generation: 30 }; } };
+        const capsRider = { model: false, rider: true, caps: P.RIDER_REQUIRED_CAPS, riderHold: true, riderMapV2: true, persistState: 0 };
+        M.client = { async discover() { return capsRider; }, async readRider() { return { rider: { ...M.rider }, wire: { flags: 7, tHold100ms: 20 }, generation: 30 }; } };
         M.caps = capsRider; M.saveResult = null; M.saving = null; M.riderBaseline = { ...M.rider };
         S.lastBanks = [{ active_bank: 0, bank_schema_version: 11, levels: Array.from({ length: 5 }, () => ({ minimum_pedal_load_kg: 4, riding_minimum_pedal_load_kg: 3 })) }];
         S.ebicsReceivedBanks = [true];
@@ -579,6 +580,37 @@ mod.registerHooks({
                 JSON.stringify([M.boost.currentDeciamp, field().value]));
         }
         check('Autoboost help says it learns from the rider', root.all((n) => /Sam uczy się rowerzysty/.test(n.getAttribute('data-help') || '')).length === 1);
+    }
+
+    // Cleanup: capability gates, old motor bytes, explicit normalization and old backups.
+    {
+        const M=panel._modelForTests;
+        global.__evdSocketReady=true; S.isCanConnected=true; S.lastBanks=null; M.pressureBaseline=null;
+        let mask=P.RIDER_REQUIRED_CAPS, wire={flags:0x30,tHold100ms:5}, writes=0, reads=0, failPersist=true;
+        let bike={...P.factoryRider(),riderStrengthX10kg:450,iqMinLow:22,iqMinHigh:51};
+        M.client={
+            async discover(){return {model:false,rider:true,caps:mask,persistState:0};},
+            async readRider(){reads++;return {rider:{...bike},wire:{...wire},generation:7};},
+            async writeRider(r){writes++;bike={...r};wire={flags:7,tHold100ms:20};return {ok:true,generation:8};},
+            async persist(){return {ok:!failPersist,text:"flash failure"};},
+        };
+        M.baseline=null;M.riderBaseline=null;M.boostBaseline=null;M.saveResult=null;M.saving=null;
+        await panel.readModelFromBike();
+        check('old motor options are separate read-only information', !('hardMin' in M.rider) && M.riderWire.flags===0x30 && M.rider.iqMinLow===22);
+        check('read never writes, old options count as pending', writes===0 && panel.v3ModelScope().riderDirty && panel.pendingChanges().some(t=>t.includes('dawnych opcji')));
+        check('old option notice explains explicit save', /W silniku są włączone dawne opcje/.test(byId('evdV3Rider').textContent) && /Zapis wyłączy/.test(byId('evdV3Rider').textContent));
+        check('unconfirmed normalization remains pending for retry', !(await panel.saveToBike()) && writes===1 && panel.v3ModelScope().riderDirty);
+        failPersist=false;
+        check('explicit save normalizes even when editable values match', await panel.saveToBike() && writes===2 && !panel.v3ModelScope().riderDirty);
+        const result=panel.loadModelFromBackup({rider:{...bike,riderStrengthX10kg:400,effortMap:false,mapV2:false,holdModel:false,hardMin:true,legacyRange:true,tHold100ms:5}});
+        check('old backup keeps current values and reports ignored active options', result.loaded.includes('rowerzysta V3') && result.skipped.some(t=>t.includes('dawne opcje')) && M.rider.riderStrengthX10kg===400 && Object.keys(M.rider).length===3 && writes===2);
+        const c1=panel.loadModelFromBackup({rider:{legacy:true,riderStrengthX10kg:350,lowAssistOffIq:40,lowAssistOnIq:55,effortMap:true}});
+        check('C1 backup keeps strength, preserves minimums, reports skipped layout', c1.loaded.includes('rowerzysta V3') && c1.skipped.some(t=>t.includes('C1')) && M.rider.riderStrengthX10kg===350 && M.rider.iqMinLow===22 && M.rider.iqMinHigh===51 && writes===2);
+        for(const missing of [P.CAP_RIDER,P.CAP_RIDER_HOLD,P.CAP_RIDER_MAP_V2,P.CAP_SOFT_MIN,P.CAP_FULL_EFFORT_RANGE]){
+            mask=P.RIDER_REQUIRED_CAPS&~missing;const before=reads;
+            await panel.readModelFromBike();
+            check(`old firmware missing ${missing}: disabled factory, no object 5 traffic`, !panel.v3RiderCanWrite() && reads===before && writes===2 && /Ten silnik jest za stary dla tych ustawień: wgraj nowszą wersję./.test(byId('evdV3Rider').textContent) && byId('evdV3Rider').all(n=>n.tagName==='INPUT').every(n=>n.disabled));
+        }
     }
 
     if (failures) { console.error(`profiles_view_toggle: ${failures} failure(s)`); process.exit(1); }
