@@ -147,6 +147,33 @@ mod.registerHooks({
     m.rider.iqMinLow = lowBefore;
     assert.ok(oldOptions(), 'an unconfirmed switch-off stays pending');
 
+    // One unanswered CAPS read is not a motor that is too old: the rider edit and its baseline stay.
+    const edit = (value) => { m.rider.riderStrengthX10kg = value; m.revision.rider++; };
+    const lostCaps = (nth) => { const good = { ...caps }; let n = 0; hooks.discover = () => { caps = ++n === nth ? null : { ...good }; }; return () => { caps = good; hooks = {}; return n; }; };
+    await reset(); edit(350);
+    let restoreCaps = lostCaps(1); await panel.readModelFromBike(); restoreCaps();
+    assert.equal(m.rider.riderStrengthX10kg, 350, 'the unsaved edit survives');
+    assert.ok(m.riderBaseline && panel.pendingChanges().length > 0, 'and is still pending');
+    let polls = 0, resaved = 0;
+    for (let nth = 1; nth <= 4; nth++) {
+        await reset(); edit(350);
+        restoreCaps = lostCaps(nth); await panel.saveToBike(); polls = Math.max(polls, restoreCaps());
+        assert.equal(m.rider.riderStrengthX10kg, 350, `the screen keeps the saved value, lost reply ${nth}`);
+        assert.ok(m.riderBaseline && panel.modelForBackup().rider, `the rider stays readable, lost reply ${nth}`);
+        await reset(); edit(350);
+        restoreCaps = lostCaps(nth); hooks.persist = () => edit(400);
+        await panel.saveToBike(); restoreCaps();
+        assert.equal(m.rider.riderStrengthX10kg, 400, `an edit made during the save stays, lost reply ${nth}`);
+        // After an unread rider the next save is refused until a new read; it never sends other values.
+        if (await panel.saveToBike()) { resaved++; assert.equal(bikeRider.riderStrengthX10kg, 400, `the next save writes it, lost reply ${nth}`); }
+        else assert.ok(m.rider.riderStrengthX10kg === 400 && bikeRider.riderStrengthX10kg === 350 && panel.pendingChanges().length > 0, `refused, the edit is still pending, lost reply ${nth}`);
+    }
+    assert.ok(resaved >= 2, 'the next save normally works');
+    assert.ok(polls >= 2, 'the lost replies really hit the save');
+    // An answer without the rider bits does mean too old: preview values, nothing pending.
+    await reset(); edit(350); caps = { ...caps, caps: 0 }; await panel.readModelFromBike();
+    assert.ok(m.riderBaseline === null && m.rider.riderStrengthX10kg === P.factoryRider().riderStrengthX10kg);
+
     // ---- panel save -----------------------------------------------------------------------
     await reset(); move(25);
     let locked;

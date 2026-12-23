@@ -1620,7 +1620,8 @@ export async function discoverModel(limitMs) {
     if (!model.baseline) model.levels.forEach((level) => {
         if (level.mode === 3 && level.maxPowerW === previousSPlus) level.maxPowerW = P.modeDefaultPowerW(3);
     });
-    if (!v3RiderCanWrite()) { model.rider = P.factoryRider(); model.riderBaseline = null; model.riderWire = null; }
+    // Only an answer proves a motor too old; one lost CAPS reply must not wipe the rider edit.
+    if (model.caps && !v3RiderCanWrite()) { model.rider = P.factoryRider(); model.riderBaseline = null; model.riderWire = null; }
     model.discovered = true;
     return model.caps;
 }
@@ -1732,7 +1733,7 @@ export const writeAllLevels = (source) => writeLevels(1, 5, source);
 export async function writeRider(values = model.rider) {
     if (!socketReady()) return false;
     if (!model.readOk?.rider) { addLog('ERR', 'Najpierw odczytaj ustawienia rowerzysty z roweru.'); return false; }
-    if (!v3RiderCanWrite()) { addLog('ERR', 'Rowerzysta i sprzęt: zapis zablokowany — firmware nie zgłasza obiektu 5 (bit 11).'); return false; }
+    if (!v3RiderCanWrite()) { addLog('ERR', 'Rowerzysta i sprzęt: zapis zablokowany — firmware nie zgłasza obecnych ustawień rowerzysty (potrzebny 0.761+).'); return false; }
     const sent = { ...values };
     const epoch = connectionEpoch;
     let result;

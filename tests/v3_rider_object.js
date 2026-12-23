@@ -66,6 +66,22 @@ const throwsMsg = (name, fn, part) => {
         check(`save verifies fixed flags (${flags})`,result.ok===(flags===7)&&log.length===1);
     }
 
+    // An accepted write whose readback has other values is reported, for each editable field.
+    for (const other of [{ riderStrengthX10kg: 590 }, { iqMinLow: 27 }, { iqMinHigh: 43 }]) {
+        const c = P.createModelClient({ caps: async () => capsWith(modelCaps | P.RIDER_REQUIRED_CAPS), write: async () => ({ ok: true }), read: async () => P.encodeRiderWrite({ ...rider, ...other }) });
+        await c.discover(); const result = await c.writeRider(rider);
+        check(`readback mismatch reported ${JSON.stringify(other)}`, result.ok === false && /różni/.test(result.text));
+    }
+    // Firmware with schema 1 levels: the client writes back in the version it read.
+    {
+        const sizes = [];
+        const c = P.createModelClient({ caps: async () => capsWith(modelCaps), write: async (b) => { sizes.push(b.length); return { ok: true }; },
+            read: async (req) => { const b = P.encodeModelWrite(1, P.factoryLevels(), { schemaVersion: 1 }); b[6] = 0; b[9] = req[2]; return seal(b); } });
+        await c.discover(); await c.read(0, P.VIEW.CONFIGURED);
+        const result = await c.write(1, P.factoryLevels());
+        check('schema 1 levels written as schema 1 (68 B)', result.ok === true && sizes[0] === 68, JSON.stringify([sizes, result]));
+    }
+
     // ---- Asysta cap 800 % (OWNER-DEC-20261118-ASSIST-800, firmware cap bit 14) ----
     const lvB = P.factoryLevels();
     P.setAssistCap(true);

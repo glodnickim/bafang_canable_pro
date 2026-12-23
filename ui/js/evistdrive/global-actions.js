@@ -125,7 +125,7 @@ async function writeRideSettings(scope, save, reached) {
         if (!(await writeAllLevels(save.values.levels))) return stop('the V3 model was not written');
         reached.push('V3 modes');
     }
-    // Object 5 (rider and hardware) likewise only with capability bit 11.
+    // Object 5 (rider and hardware) likewise only with all rider capability bits (firmware 0.761+).
     if (scope.model.riderWritable && scope.model.riderDirty) {
         if (!(await writeRider(save.values.rider))) return stop('the V3 rider settings were not written');
         reached.push('V3 rider');
