@@ -6,6 +6,12 @@
  - Canable with STM32F072 or STM32G431 processor and candlelight firmware ([Ebay](https://www.ebay.com/itm/156316405598),[Aliexpress](https://pl.aliexpress.com/item/1005006029234562.html))
  - 5 pin Cable with male and famale plugs ([Ebay](https://www.ebay.com/itm/197421023105),[Aliexpress](https://pl.aliexpress.com/item/1005005307670708.html))
 
+## v1.0.41
+
+Firmware: po wybraniu pliku program sam rozpoznaje, czy to plik silnika, czy wyświetlacza,
+i ustawia tryb. Pliku do drugiego urządzenia nie wyśle. Starsze pliki bez tej informacji
+oraz DPC18, DPE160, stary silnik i silnik w piaście nadal wybiera się ręcznie.
+
 ## v1.0.40
 
 Sekcja „Rowerzysta” ma siłę i dwa minima w zwijanych ustawieniach „Zaawansowane”.

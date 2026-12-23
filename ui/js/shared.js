@@ -415,6 +415,7 @@ export const fwUpdateElements = {
     logArea: document.getElementById('fwUpdatelog'),
     clearButton: document.getElementById('clearFwUpdateLogButton'),
     modeSelect: document.getElementById('fwUpdateModeSelect'),
+    fileInfo: document.getElementById('fwUpdateFileInfo'),
     windowInput: document.getElementById('fwUpdateWindowInput'),
 };
 

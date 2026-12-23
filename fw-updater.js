@@ -1387,6 +1387,17 @@ class FwUpdater {
             + (caps.features !== undefined ? `, features 0x${caps.features.toString(16)}` : '');
     }
 
+    /**
+     * Reason to refuse a file made for the other device, or null. Header byte 2 is 0x80 + the CAN
+     * device number (2 motor controller, 3 display); other values do not say and are let through.
+     * The page preselects the mode by the same rule (ui/js/firmware-file.js).
+     */
+    static wrongDeviceFile(fileBuffer, mode) {
+        const device = !fileBuffer || fileBuffer.length < 16 ? null : { 0x82: 'motor controller', 0x83: 'display (HMI)' }[fileBuffer[2]];
+        const target = String(mode).startsWith('CONTROLER') ? 'motor controller' : 'display (HMI)';
+        return device && device !== target ? `the file is for the ${device}, but the mode is for the ${target}.` : null;
+    }
+
     async startUpdateProcedure(fileBuffer,mode="CONTROLER") {
         const startTime = performance.now();
         this.bootEntryAttempts = 0;
@@ -1401,6 +1412,8 @@ class FwUpdater {
         let ok = false;
         let failureReason = '';
         try {
+            const wrongFile = FwUpdater.wrongDeviceFile(fileBuffer, mode);
+            if (wrongFile) throw `Firmware update aborted before sending anything: ${wrongFile}`;
             const preflight = await this.preflightAdapter();
             if (!preflight.ok) {
                 throw `Firmware update aborted before sending anything: ${preflight.reason}. `
