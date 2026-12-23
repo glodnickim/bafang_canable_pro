@@ -151,7 +151,10 @@ mod.registerHooks({
     const edit = (value) => { m.rider.riderStrengthX10kg = value; m.revision.rider++; };
     const lostCaps = (nth) => { const good = { ...caps }; let n = 0; hooks.discover = () => { caps = ++n === nth ? null : { ...good }; }; return () => { caps = good; hooks = {}; return n; }; };
     await reset(); edit(350);
-    let restoreCaps = lostCaps(1); await panel.readModelFromBike(); restoreCaps();
+    const shown = () => byId('evdV3RiderStrength');
+    const kg = (value) => Math.round(P.ctrlKgToKg(value / 10) * 2) / 2;
+    let restoreCaps = lostCaps(1); await panel.readModelFromBike(); restoreCaps(); panel.renderPanel();
+    assert.ok(Number(shown().value) === kg(350) && shown().disabled, 'the locked slider still shows the edit');
     assert.equal(m.rider.riderStrengthX10kg, 350, 'the unsaved edit survives');
     assert.ok(m.riderBaseline && panel.pendingChanges().length > 0, 'and is still pending');
     let polls = 0, resaved = 0;
@@ -173,6 +176,8 @@ mod.registerHooks({
     // An answer without the rider bits does mean too old: preview values, nothing pending.
     await reset(); edit(350); caps = { ...caps, caps: 0 }; await panel.readModelFromBike();
     assert.ok(m.riderBaseline === null && m.rider.riderStrengthX10kg === P.factoryRider().riderStrengthX10kg);
+    panel.renderPanel();
+    assert.equal(Number(shown().value), kg(P.factoryRider().riderStrengthX10kg), 'a motor that is too old gets the factory preview');
 
     // ---- panel save -----------------------------------------------------------------------
     await reset(); move(25);

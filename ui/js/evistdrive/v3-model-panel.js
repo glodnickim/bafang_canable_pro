@@ -779,8 +779,9 @@ function riderSection() {
     const read = !!model.riderBaseline;
     const supported = v3RiderCanWrite();
     const holdSupported = supported;
-    const r = read && supported ? model.rider : P.factoryRider();
-    const hold = holdSupported ? r : P.factoryRider();
+    // No CAPS answer: locked, but still the rider's own values. Factory values only for a motor that is too old.
+    const r = read && (supported || !model.caps) ? model.rider : P.factoryRider();
+    const hold = r;
     const grid = node('div', 'evd-v3-rider-grid');
     const charts = [];
     const refresh = () => { charts.forEach((c) => c.update()); riderEdited(); };
