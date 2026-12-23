@@ -99,21 +99,21 @@ mod.registerHooks({
     const actions = await load('global-actions.js');
     const m = panel.testModel;
 
-    let bikeRider;
+    let bikeRider, wire;
     let stored, saved, levels = P.factoryLevels(), hooks = {}, caps;
     const hook = async (name) => { const fn = hooks[name]; if (fn) await fn(); };
     const client = () => ({
         discover: async () => { await hook('discover'); return caps; },
         read: async () => ({ levels: P.cloneLevels(levels), generation: 1, rangeKnown: true }),
-        readRider: async () => ({ rider: { ...bikeRider }, wire: { flags: 7, tHold100ms: 20 }, generation: 1 }),
+        readRider: async () => ({ rider: { ...bikeRider }, wire: { ...wire }, generation: 1 }),
         readBoost: async () => { await hook('readBoost'); return { ...stored, saved }; },
         write: async (first, data) => { await hook('write'); levels.splice(first - 1, data.length, ...P.cloneLevels(data)); return { ok: true, generation: 1 }; },
-        writeRider: async (value) => { await hook('writeRider'); bikeRider = { ...value }; return { ok: true, generation: 1 }; },
+        writeRider: async (value) => { await hook('writeRider'); bikeRider = { ...value }; wire = { flags: 7, tHold100ms: 20 }; return { ok: true, generation: 1 }; },
         writeBoost: async (value) => { stored = { ...value }; await hook('writeBoost'); return { ok: true, saved }; },
         persist: async () => { await hook('persist'); return { ok: !hooks.refusePersist, text: 'odmowa' }; },
     });
     const reset = async () => {
-        stored = P.boostDefaults(); saved = true; levels = P.factoryLevels(); bikeRider = P.factoryRider(); hooks = {};
+        stored = P.boostDefaults(); saved = true; levels = P.factoryLevels(); bikeRider = P.factoryRider(); wire = { flags: 7, tHold100ms: 20 }; hooks = {};
         replug(); panel.setProfilesView('advanced');
         caps = { model: true, modelWritable: true, rider: true, caps: P.RIDER_REQUIRED_CAPS, persistState: 0, carryV2: true, boost: true };
         global.__boost.client = m.client = client();
@@ -125,6 +125,27 @@ mod.registerHooks({
     // The second line of defence: an input event that arrives although the field is locked.
     const move = (value) => { const input = strength(); input.value = String(value); input.dispatch('input'); };
     const unsavedBoost = () => panel.pendingChanges().some((x) => x.startsWith('Boost'));
+
+    // Captions in the advanced view are real numbers.
+    await reset();
+    assert.match(root.textContent, /do 100 % ok\. \d+,\d s/);
+    assert.ok(!/NaN|undefined|Infinity/.test(root.textContent), 'no broken number on the page');
+
+    // Old rider options in the motor: one save turns them off; a failed save keeps that pending,
+    // also when the rider was edited meanwhile and the edit is then undone.
+    const oldOptions = () => panel.pendingChanges().some((x) => x.includes('dawnych opcji'));
+    await reset(); wire = { flags: 0x30, tHold100ms: 5 }; await panel.readModelFromBike();
+    assert.ok(oldOptions());
+    assert.equal(await panel.saveToBike(), true);
+    assert.ok(!oldOptions() && panel.pendingChanges().length === 0);
+    await reset(); wire = { flags: 0x30, tHold100ms: 5 }; await panel.readModelFromBike();
+    const lowBefore = m.rider.iqMinLow;
+    hooks.refusePersist = true;
+    hooks.persist = () => { m.rider.iqMinLow = lowBefore + 1; m.revision.rider++; };
+    assert.equal(await panel.saveToBike(), false);
+    assert.equal(m.rider.iqMinLow, lowBefore + 1, 'the later edit stays on screen');
+    m.rider.iqMinLow = lowBefore;
+    assert.ok(oldOptions(), 'an unconfirmed switch-off stays pending');
 
     // ---- panel save -----------------------------------------------------------------------
     await reset(); move(25);

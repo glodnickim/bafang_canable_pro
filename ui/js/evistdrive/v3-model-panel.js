@@ -381,7 +381,7 @@ function correctionSlider(index, spec) {
         const ends = [first, 100].sort((a, b) => nativeValue(at(a), spec.key, t0) - nativeValue(at(b), spec.key, t0));
         const preview = spec.key === 'range' && !model.riderBaseline ? ' · podgląd: siła domyślna' : '';
         const warning = spec.key === 'assist' && nativeValue(level, 'assist', t0) > 1000 ? ' · HMI: maks. 1000%' : '';
-        const part = spec.key === 'attack' ? ` do 65 % prądu (do 100 % ok. ${fmtNum(nativeValue(level, 'attack', t0) / P.MAP_V1_CEILING, 1)} s)` : spec.key === 'release' ? ' z 65 % prądu' : '';
+        const part = spec.key === 'attack' ? ` do 65 % prądu (do 100 % ok. ${fmtNum(nativeValue(level, 'attack', t0) / P.RATE_SCALE, 1)} s)` : spec.key === 'release' ? ' z 65 % prądu' : '';
         return `${label}${nativeText(level, spec.key, t0)}${part}${spec.key === 'range' ? ' @60' : ''} · tryb: ${span(ends[0])}–${span(ends[1])}${preview}${warning}`;
     }
     if (isAdvanced()) {
@@ -749,7 +749,7 @@ function riderChart(kind, r) {
     const svg = svgEl('svg', { viewBox: '0 0 200 70', class: 'evd-rider-chart', role: 'img', 'aria-label': kind === 'strength' ? 'Nacisk do pełnej asysty a kadencja' : 'Minimalna asysta a kadencja' });
     const path = svgEl('path', { fill: 'none', stroke: '#2563eb', 'stroke-width': 2 });
     svg.appendChild(path);
-    const labels = svgEl('text', { x: 4, y: 68, fill: '#64748b', 'font-size': 9 });
+    const labels = svgEl('text', { x: 4, y: 9, fill: '#64748b', 'font-size': 8 });
     labels.textContent = 'kadencja (obr/min)';
     svg.appendChild(labels);
     const marks = [];
@@ -1432,7 +1432,8 @@ export async function saveToBike() {
         // A part edited during the save keeps the newer screen; its baseline keeps what the bike has.
         const newer = (part, same) => editedSince(save, part) && !same(model[part], save.values[part]);
         if (levelsChanged && !newer('levels', P.levelsEqual)) { model.levels = P.cloneLevels(save.values.levels); model.baseline = before.levels; }
-        if (riderChanged && !newer('rider', P.ridersEqual)) { model.rider = { ...save.values.rider }; model.riderBaseline = before.rider; model.riderWire = before.riderWire; }
+        if (riderChanged) model.riderWire = before.riderWire; // unconfirmed, also under a newer edit
+        if (riderChanged && !newer('rider', P.ridersEqual)) { model.rider = { ...save.values.rider }; model.riderBaseline = before.rider; }
         if (pressureChanged) model.pressureBaseline = before.pressure;
         if (boostChanged && !newer('boost', boostEqual)) { model.boost = { ...save.values.boost }; model.boostBaseline = before.boost; }
         model.save = null;

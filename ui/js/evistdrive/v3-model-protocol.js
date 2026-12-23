@@ -43,7 +43,7 @@ export const CAP_MODEL = 1 << 8;
 export const CAP_MODEL_EFFECTIVE = 1 << 9;
 export const CAP_MODEL_WRITABLE = 1 << 10;
 export const CAP_RIDER = 1 << 11;
-/** Object 5 in the hold model layout (Iq_min, t_hold). Absent: C1 layout of older firmware. */
+/** Object 5 in the hold model layout (Iq_min). Absent: firmware too old for the rider settings. */
 export const CAP_RIDER_HOLD = 1 << 12;
 /** Object 5 flag bit 2 = effort map v2 (ceiling P, progressive curve), firmware 0.709+. */
 export const CAP_RIDER_MAP_V2 = 1 << 13;
@@ -313,6 +313,9 @@ export function effortFull(level) {
     return mode ? fullEffortNew(mode.id) / multiplier(range) : null;
 }
 
+/** Share of the full current that the attack / release times and the start kick refer to (assist_v3_e2_to_iq_q8). */
+export const RATE_SCALE = 0.65;
+
 /** Progressive effort curve, always full scale at x >= 1. */
 export function effortCurve(x) {
     if (!(x > 0)) return 0;
@@ -357,7 +360,7 @@ export function startTarget(forceKg, level) {
     const mode = MODES[level.mode];
     if (!mode || level.start === 0) return 0;
     const fFull = mode.fFullKg / multiplier(level.start);
-    return 0.65 * (level.maxTorquePct / 100) * Math.min(1, kgToCtrlKg(Math.max(0, forceKg)) / fFull);
+    return RATE_SCALE * (level.maxTorquePct / 100) * Math.min(1, kgToCtrlKg(Math.max(0, forceKg)) / fFull);
 }
 
 /** Physical kg for the full Kop (null when off). */
@@ -373,8 +376,8 @@ export function startFade(cadenceRpm) {
 }
 
 /**
- * Hold model minimum (replaces C1): Iq_min for a cadence — iqMinLow at <= 30 rpm, iqMinHigh at
- * >= 60 rpm, linear in between (integer division like the firmware). 0 with the hold model off.
+ * Hold model minimum: Iq_min for a cadence — iqMinLow at <= 30 rpm, iqMinHigh at
+ * >= 60 rpm, linear in between (integer division like the firmware). 0 = no minimum.
  */
 export function holdMinimumIq(cadenceRpm, rider) {
     if (!rider.iqMinHigh) return 0;
@@ -399,7 +402,7 @@ export function pressureMinimumIq(cadenceRpm, rider, forceKg = Infinity) {
 
 /**
  * Motor Iq while engaged, before the limits. Soft minimum (firmware assist_v3_soft_min): below twice
- * the minimum the request still counts by half, so a light press is felt; "Dawne minimum" = plain max.
+ * the minimum the request still counts by half, so a light press is felt.
  */
 export function holdOutput(requestIq, cadenceRpm, rider, forceKg = Infinity) {
     const min = pressureMinimumIq(cadenceRpm, rider, forceKg);
