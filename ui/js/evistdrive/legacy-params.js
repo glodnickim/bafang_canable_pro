@@ -130,6 +130,9 @@ function ensureDraft() {
 // What the controller held at the last read, per block; null = never read from this bike (or the
 // screen came from a file). Edits are the difference between the draft and this.
 const legacyBaseline = { p1: null, speed: null };
+// v3-model-panel.js counts the Boost current from the limit, so it has to know which limit the motor really holds.
+state.ebicsLegacyBaseline = legacyBaseline;
+const limitsChanged = (name = 'evd-limits-changed') => window.dispatchEvent?.(new Event(name));
 // Reads made BY the save must not overwrite the edits on screen; it settles the draft itself.
 let legacySaveRunning = false;
 
@@ -330,7 +333,7 @@ function createField(container, target, descriptor) {
             target[descriptor.key] = toNative(value);
             descriptor.onChange?.();
         };
-        input.addEventListener('change', () => updateValue(true));
+        input.addEventListener('change', () => { updateValue(true); limitsChanged('evd-limits-edited'); limitsChanged(); });
         if (descriptor.liveUpdate) input.addEventListener('input', () => updateValue(false));
         // CB-025: chart -> box. The limp-mode chart writes the draft and then asks every
         // control bound to that key to repaint, so the number here follows the handle.
@@ -561,6 +564,8 @@ function renderLimitsFields() {
     const draft = ensureDraft();
     const electrical = el('ebicsLimitsElectricalFields');
     const speed = el('ebicsLimitsSpeedFields');
+    // Drawn by v3-model-panel.js; kept across redraws and put back under the battery current.
+    const boostCurrent = el('evdV3BoostCurrentHost');
     if (electrical) electrical.innerHTML = '';
     if (speed) speed.innerHTML = '';
     const supported = (key) => legacyFieldSupported('p1', key, draft.p1[key]);
@@ -608,7 +613,10 @@ function renderLimitsFields() {
             help: 'Battery current left at stage 2 and below, in percent of Maximum battery current. Default 50%. Assist that draws less is not reduced. Greyed out: the motor firmware is too old.',
             onChange: updateLimpSocSummary,
         },
-    ].forEach((field) => createField(electrical, draft.p1, field));
+    ].forEach((field) => {
+        createField(electrical, draft.p1, field);
+        if (field.key === 'current_limit' && electrical && boostCurrent) electrical.appendChild(boostCurrent);
+    });
     updateLimpSocSummary();
 
     [
@@ -816,6 +824,7 @@ function renderCompatibilityUI() {
     renderSystemFields();
     renderErrors();
     updateSourceLabels();
+    limitsChanged();
 }
 
 async function readBlock(command, reset, predicate, key, timeoutMs = 1800) {

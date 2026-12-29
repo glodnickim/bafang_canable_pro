@@ -6,6 +6,14 @@
  - Canable with STM32F072 or STM32G431 processor and candlelight firmware ([Ebay](https://www.ebay.com/itm/156316405598),[Aliexpress](https://pl.aliexpress.com/item/1005006029234562.html))
  - 5 pin Cable with male and famale plugs ([Ebay](https://www.ebay.com/itm/197421023105),[Aliexpress](https://pl.aliexpress.com/item/1005005307670708.html))
 
+## v1.0.42
+
+Dodatkowy prąd baterii w Boost jest teraz w zakładce eVistDrive Limits, w „Electrical and
+battery limits”, zaraz pod „Maximum battery current”. Podajesz, o ile amperów więcej silnik może
+pobrać w czasie Boost: od 0 do 2 A, domyślnie +2 A. Silnik nigdy nie przekroczy w Boost 16 A.
+Sprawdź, czy bateria i BMS na to pozwalają. Domyślny czas Boost to 30 s.
+Samo otwarcie strony ani odczyt niczego nie zmieniają: nowe wartości wysyła dopiero Save.
+
 ## v1.0.41
 
 Firmware: po wybraniu pliku program sam rozpoznaje, czy to plik silnika, czy wyświetlacza,

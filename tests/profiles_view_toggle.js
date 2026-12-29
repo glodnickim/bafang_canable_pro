@@ -564,21 +564,51 @@ mod.registerHooks({
         globalThis.__evdSocketReady = false;
     }
 
-    // ---- "Prąd w Boost": what a number field can hand over ----
+    // ---- Boost current: in the Limits card, as amps above the normal battery limit ----
     {
         const M = panel._modelForTests;
-        M.caps = { boost: true }; M.boostBaseline = { ...M.boost }; M.boost = { ...M.boost, currentDeciamp: 120 };
-        panel.setProfilesView('advanced');
-        const field = () => byId('evdV3BoostCurrent');
-        // A browser gives '' for an empty field and for text it cannot parse ("15,95" in a dot locale);
-        // where it accepts the comma, .value already has a dot.
-        for (const [name, typed, want] of [['empty', '', 120], ['comma refused by the browser', '', 120], ['garbage', 'abc', 120],
-            ['15.95', '15.95', 160], ['0.5', '0.5', 10], ['99', '99', 160], ['negative', '-3', 10], ['12.34', '12.34', 123]]) {
-            M.boost.currentDeciamp = 120;
-            field().value = typed; field().dispatch('change');
-            check(`Boost current ${name} -> ${want}`, M.boost.currentDeciamp === want && field().value === String(want / 10) && P.validateBoost(M.boost).length === 0,
-                JSON.stringify([M.boost.currentDeciamp, field().value]));
+        const host = new Node('div'); host.id = 'evdV3BoostCurrentHost'; body.appendChild(host);
+        const field = () => byId('evdV3BoostExtra'), note = () => byId('evdV3BoostExtraNote').textContent;
+        const p1 = (amps) => { S.ebicsCompatibilityReceived = { ...S.ebicsCompatibilityReceived, p1: true }; S.ebicsCompatibilityDraft = { ...S.ebicsCompatibilityDraft, p1: { current_limit: amps, system_voltage: 48 } }; panel.onPowerSourceChanged(); };
+        const old = [S.ebicsCompatibilityReceived, S.ebicsCompatibilityDraft];
+        check('defaults: 2 A more, 30 s', P.boostDefaults().currentDeciamp === 160 && P.boostDefaults().duration === 30);
+        M.caps = null; M.boostBaseline = null; panel.setProfilesView('simple'); panel.renderPanel();
+        check('unread: shown greyed with the default', field().disabled && field().value === '2' && /read the bike/.test(note()), note());
+        M.caps = { boost: false }; panel.renderPanel();
+        check('old firmware: greyed with the reason', field().disabled && /no Boost/.test(note()), note());
+        M.caps = { boost: true }; M.boostBaseline = { ...M.boost, currentDeciamp: 0 }; M.boost = { ...M.boostBaseline }; p1(12); panel.renderPanel();
+        check('stored 0 is shown as 0 and nothing changes by itself', !field().disabled && field().value === '0' && M.boost.currentDeciamp === 0 && !host.classList.contains('is-edited'), field().value);
+        for (const [pick, wire, text] of [['2', 160, /14 A/], ['1.5', 135, /13\.5 A/], ['0.5', 125, /12\.5 A/], ['0', 0, /normal limit, 12 A/]]) {
+            field().value = pick; field().dispatch('change');
+            check(`+${pick} A -> ${wire}`, M.boost.currentDeciamp === wire && field().value === pick && text.test(note()) && P.validateBoost(M.boost).length === 0, JSON.stringify([M.boost.currentDeciamp, field().value, note()]));
         }
+        check('the change is listed for Save', (field().value = '2', field().dispatch('change'), panel.pendingChanges().some((x) => /Boost: prąd/.test(x))), JSON.stringify(panel.pendingChanges()));
+        p1(10); check('+2 A follows a new normal limit', M.boost.currentDeciamp === 160 && field().value === '2' && /12 A/.test(note()), note());
+        p1(15); check('never above 16 A', field().value === '2' && /16 A/.test(note()), note());
+        p1(20); check('normal limit above 16 A: nothing extra', /normal limit, 20 A/.test(note()), note());
+        {
+            const last = S.ebicsLegacyBaseline; S.ebicsLegacyBaseline = { p1: { current_limit: 12, system_voltage: 48 } }; p1(12); panel.renderPanel();
+            check('stored limit: no extra note', !/not saved yet/.test(note()), note());
+            p1(15); check('unsaved limit is named', /Counted from 15 A, which is not saved yet \(the motor has 12 A\)/.test(note()), note());
+            // A backup file fills lastControllerP1 too, but leaves no baseline: never call it the motor's limit.
+            S.ebicsLegacyBaseline = { p1: null }; S.lastControllerP1 = { current_limit: 15, system_voltage: 48 }; panel.renderPanel();
+            check('limit from a file is named', /Counted from 15 A, which is not saved yet \(it comes from a file\)/.test(note()), note());
+            S.lastControllerP1 = null; S.ebicsLegacyBaseline = last; p1(12);
+            // A second read gives a new object with the same values: the field must edit the new one.
+            M.boost = { ...M.boost, currentDeciamp: 0 }; M.boostBaseline = { ...M.boost }; panel.renderPanel();
+            M.boost = { ...M.boost }; M.boostBaseline = { ...M.boost }; panel.renderPanel();
+            field().value = '2'; field().dispatch('change');
+            check('edit after a second read is kept', M.boost.currentDeciamp === 160 && panel.pendingChanges().some((x) => /Boost: prąd/.test(x)), JSON.stringify(M.boost));
+        }
+        check('15 A: +1 is not offered, it would read back as +2', panel.boostExtraOptions(15).join() === '2,0.5,0' && panel.boostCurrentFor(1, 15) === 159);
+        const same = field(); panel.renderPanel(); check('an unchanged field is not redrawn', field() === same);
+        // The motor's own rule: src/assist_boost.c, normal + 2 A at most, 16 A at most, never below normal.
+        for (let base = 1; base <= 25; base++) for (const x of panel.boostExtraOptions(base)) {
+            const wire = panel.boostCurrentFor(x, base), motor = Math.max(base, Math.min(wire ? wire / 10 : base, base + 2, 16));
+            if (Math.abs(motor - Math.max(base, Math.min(base + x, 16))) > 1e-9) check(`motor rule ${base}+${x}`, false, JSON.stringify([wire, motor]));
+        }
+        [S.ebicsCompatibilityReceived, S.ebicsCompatibilityDraft] = old; panel.setProfilesView('advanced'); panel.onPowerSourceChanged();
+        check('Profiles points to the Limits card', /Dodatkowy prąd baterii w Boost ustawisz/.test(root.textContent) && !byId('evdV3BoostCurrent'));
         check('Autoboost help says it learns from the rider', root.all((n) => /Sam uczy się rowerzysty/.test(n.getAttribute('data-help') || '')).length === 1);
     }
 

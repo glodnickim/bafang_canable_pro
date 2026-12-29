@@ -88,7 +88,7 @@ function check(name, ok) { console.log(`  ${ok ? 'PASS' : 'FAIL'} ${name}`); if 
  check('confirmed Boost save', await panel.saveToBike() && stored.strength===25 && m.saveResult.ok && panel.pendingChanges().length===0 && /Zapisano na stałe/.test(m.saveResult.text));
 
  for(const kind of ['fail','mismatch']) {
-  boostMode=kind; const want=kind==='fail'?30:20, was=m.boostBaseline.duration; m.boost.duration=want; m.levels[0].carry += 1; writes=[]; logs.length=0;
+  boostMode=kind; const want=kind==='fail'?50:20, was=m.boostBaseline.duration; m.boost.duration=want; m.levels[0].carry += 1; writes=[]; logs.length=0;
   const result=await panel.saveToBike();
   check(`Boost ${kind}: edit kept, reported, not presented as saved`, !result && !m.saveResult.ok && m.boost.duration===want && m.boostBaseline.duration===was
     && panel.pendingChanges().some(x=>x.startsWith('Boost')) && logs.some(x=>x[0]==='ERR') && !/Zapisano na stałe/.test(m.saveResult.text));

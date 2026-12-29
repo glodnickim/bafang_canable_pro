@@ -59,8 +59,11 @@ export const CAP_FULL_EFFORT_RANGE = 1 << 19;
 export const CAP_BOOST = 1 << 20;
 
 export const crc8Smbus = globalThis.evistBoostCrc8;
+/** Largest Boost current on the wire [0.1 A]; the motor cuts it to the normal battery limit + 2 A. */
+export const BOOST_CURRENT_MAX = 160;
+/** Owner's defaults: 30 s (2026-12-28) and 2 A above the normal battery limit (2026-12-29). */
 export function boostDefaults() {
-    return { enabled: true, allModes: true, autoSPlus: true, duration: 60, strength: 20, currentDeciamp: 0 };
+    return { enabled: true, allModes: true, autoSPlus: true, duration: 30, strength: 20, currentDeciamp: BOOST_CURRENT_MAX };
 }
 export function validateBoost(value) {
     const errors = [];

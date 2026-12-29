@@ -95,6 +95,7 @@ mod.registerHooks({
     const load = (name) => import(pathToFileURL(path.join(dir, name)).href);
     const P = await load('v3-model-protocol.js');
     const root = new Node('div'); root.id = 'evdV3Panel'; body.appendChild(root);
+    const host = new Node('div'); host.id = 'evdV3BoostCurrentHost'; body.appendChild(host);
     const panel = await load('v3-model-panel.js');
     const actions = await load('global-actions.js');
     const m = panel.testModel;
@@ -244,11 +245,11 @@ mod.registerHooks({
         x.dispatch(type);
     };
     for (const [id, value, key, expected] of [['evdV3BoostDuration', 40, 'duration', 40], ['evdV3BoostModes', 'b', 'allModes', false],
-        ['evdV3BoostSameCurrent', false, 'currentDeciamp', null], ['evdV3BoostCurrent', 12, 'currentDeciamp', 120]]) {
+        ['evdV3BoostExtra', 2, 'currentDeciamp', 160], ['evdV3BoostExtra', 0, 'currentDeciamp', 0]]) {
         await reset(); m.boost.currentDeciamp = 100; m.boostBaseline.currentDeciamp = 100; stored.currentDeciamp = 100; panel.renderPanel(); move(25);
         let disabled;
         hooks.writeBoost = () => {
-            disabled = ['evdV3BoostCurrent', 'evdV3BoostSameCurrent', 'evdV3BoostAuto', id].map((x) => byId(x).disabled);
+            disabled = ['evdV3BoostExtra', 'evdV3BoostStrength', 'evdV3BoostAuto', id].map((x) => byId(x).disabled);
             control(id, value);
         };
         assert.equal(await panel.saveToBike(), false, id);

@@ -28,8 +28,10 @@ const throwsMsg = (name, fn, part) => {
     eq('Boost CRC SMBUS reference', P.crc8Smbus(Uint8Array.from('123456789', (c) => c.charCodeAt(0))), 0xf4);
     const boost = P.boostDefaults();
     const wire = P.encodeBoost(boost);
-    eq('Boost default wire vector', Array.from(wire), [1, 7, 60, 20, 0, 0, 0, 255]);
-    check('Boost defaults round trip', P.decodeBoost(wire).duration === 60);
+    eq('Boost default wire vector', Array.from(wire), [1, 7, 30, 20, 160, 0, 0, 23]);
+    check('Boost defaults round trip', P.decodeBoost(wire).duration === 30 && P.decodeBoost(wire).currentDeciamp === 160);
+    // Reference block of the motor's boost_config_defaults() (60 s, no extra current).
+    eq('Boost motor reference vector', Array.from(P.encodeBoost({ ...boost, duration: 60, currentDeciamp: 0 })), [1, 7, 60, 20, 0, 0, 0, 255]);
     const badBoost = wire.slice(); badBoost[7] ^= 1;
     throwsMsg('Boost CRC rejected', () => P.decodeBoost(badBoost), 'Boost');
     for (const [field, values] of Object.entries({ duration: [0, 9, 11, 61], strength: [4, 31], currentDeciamp: [1, 9, 161] })) {

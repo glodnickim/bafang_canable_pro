@@ -823,6 +823,7 @@ function riderSection() {
 // ---- Boost (0x6038, TASK-EVD-V3-TIMED-BOOST-001) -----------------------------------------
 // Settings the controller stores by itself at standstill; there is no "until power-off" for them.
 const BOOST_HELP = '▲ przytrzymane 2 s włącza Boost, 5 s światło (licznik eVistDrive 10.35+). Fabryczny licznik: krótkie ▲ w trybie B.';
+const BOOST_CURRENT_HELP = 'Dodatkowy prąd baterii w Boost ustawisz w zakładce Limits, pod Maximum battery current.';
 
 /** Battery current the motor really uses in Boost [A]; null = Boost does not raise it. */
 export function boostCurrentA(currentDeciamp, normalA) {
@@ -830,9 +831,79 @@ export function boostCurrentA(currentDeciamp, normalA) {
     const amps = Math.min(currentDeciamp / 10, normalA + 2, 16);
     return amps > normalA ? amps : null;
 }
+/** The same setting as the rider sees it: amps above the normal battery limit, 0..2. */
+export function boostExtraA(currentDeciamp, normalA) {
+    if (!currentDeciamp) return 0;
+    if (currentDeciamp >= P.BOOST_CURRENT_MAX) return 2;
+    return Math.round(clamp(currentDeciamp / 10 - normalA, 0, 2) * 10) / 10;
+}
+/** +2 A is sent as the largest value: the motor cuts it to the normal limit + 2 A, so it follows a later change of that limit. */
+export function boostCurrentFor(extraA, normalA) {
+    if (!(extraA > 0)) return 0;
+    if (extraA >= 2) return P.BOOST_CURRENT_MAX;
+    // The largest value means "+2 A", so a smaller extra never uses it.
+    return clamp(Math.round((normalA + extraA) * 10), 10, P.BOOST_CURRENT_MAX - 1);
+}
+/** Extras the motor can really give: 16 A is its ceiling in Boost, reached with +2. */
+export const boostExtraOptions = (normalA) => [2, ...[1.5, 1, 0.5].filter((x) => normalA + x < P.BOOST_CURRENT_MAX / 10), 0];
+let boostChoice = null; // the last extra chosen here, its wire value and the limit it was counted from
+/** The rider edited the limit: "+1 A" stays 1 A above it. 0 and +2 A follow in the motor itself. */
+function followLimitEdit() {
+    const before = powerSource.currentA, b = model.boost, wire = b.currentDeciamp;
+    const follow = powerSource.known && model.boostBaseline && !model.save?.locked && wire > 0 && wire < P.BOOST_CURRENT_MAX;
+    const extra = boostChoice?.wire === wire && boostChoice.normalA === before ? boostChoice.extra : boostExtraA(wire, before);
+    onPowerSourceChanged();
+    if (follow && powerSource.known && powerSource.currentA !== before) {
+        b.currentDeciamp = boostCurrentFor(extra, powerSource.currentA);
+        boostChoice = { extra, wire: b.currentDeciamp, normalA: powerSource.currentA };
+        boostEdited();
+    }
+}
+/** Limits tab, under "Maximum battery current". Its own place on the page, so it is drawn even while Profiles is hidden. */
+function renderBoostCurrent() {
+    const host = el('evdV3BoostCurrentHost');
+    if (!host) return;
+    const supported = v3BoostCanWrite();
+    const read = supported && !!model.boostBaseline;
+    const b = read ? model.boost : P.boostDefaults();
+    const extra = boostExtraA(b.currentDeciamp, powerSource.currentA);
+    // Live voltage refreshes this often; redrawing an unchanged field would close its open list.
+    // The limit read from this motor; null when the screen shows a backup file.
+    const storedA = (state.ebicsCompatibilityReceived?.p1 && Number(state.ebicsLegacyBaseline?.p1?.current_limit)) || null;
+    const limitUnsaved = powerSource.known && storedA !== powerSource.currentA;
+    const shown = JSON.stringify([storedA, read, !!model.caps, supported, b.currentDeciamp, powerSource.currentA, powerSource.known, !!model.save?.locked, model.boostBaseline?.currentDeciamp]);
+    if (host.dataset.shown === shown && host.children.length) return;
+    host.dataset.shown = shown;
+    const label = node('label', '', 'Extra battery current in Boost (A)');
+    label.appendChild(helpBadge('How much more battery current the motor may draw while Boost runs. The motor never goes more than 2 A above Maximum battery current and never above 16 A. The battery and its BMS must allow it.'));
+    const input = node('select', 'form-select'); input.id = 'evdV3BoostExtra';
+    [...new Set([...boostExtraOptions(powerSource.currentA), extra])].sort((x, y) => y - x).forEach((v) => input.add(new Option(
+        v === 0 ? '0 — same as the maximum' : v === 2 ? '+2 (default)' : `+${v}`, String(v))));
+    input.value = String(extra);
+    input.disabled = !read || !powerSource.known || !!model.save?.locked;
+    // model.boost, not b: a later read replaces the object without redrawing this field.
+    input.addEventListener('change', () => {
+        const picked = Number(input.value);
+        model.boost.currentDeciamp = boostCurrentFor(picked, powerSource.currentA);
+        boostChoice = { extra: picked, wire: model.boost.currentDeciamp, normalA: powerSource.currentA };
+        boostEdited();
+    });
+    const note = node('div', 'form-hint'); note.id = 'evdV3BoostExtraNote';
+    const total = boostCurrentA(b.currentDeciamp, powerSource.currentA);
+    if (model.caps && !supported) note.textContent = 'This motor firmware has no Boost.';
+    else if (!read || !powerSource.known) note.textContent = 'Preview — read the bike first.';
+    else if (model.save?.locked) note.textContent = 'Saving Boost…';
+    else if (total === null) note.textContent = `Boost uses the normal limit, ${powerSource.currentA} A.`;
+    else { note.textContent = `Up to ${Math.round(total * 10) / 10} A in Boost. Check that the battery and BMS allow it.`; note.classList.add('evd-v3-boost-warn'); }
+    // The amps are counted from the limit on screen; until that is sent too, the motor counts from the old one.
+    if (read && limitUnsaved) note.textContent += ` Counted from ${powerSource.currentA} A, which is not saved yet (${storedA ? `the motor has ${storedA} A` : 'it comes from a file'}): use Save to send both.`;
+    host.classList.toggle('is-edited', read && model.boost.currentDeciamp !== model.boostBaseline.currentDeciamp);
+    host.replaceChildren(label, input, note);
+}
 const fmtA = (amps) => `${String(Math.round(amps * 10) / 10).replace('.', ',')} A`;
 
 function refreshBoostState() {
+    renderBoostCurrent();
     const box = el('evdV3Boost');
     if (!box) return;
     const read = !!model.boostBaseline && v3BoostCanWrite();
@@ -840,11 +911,6 @@ function refreshBoostState() {
     box.classList.toggle('is-edited', boostDirty());
     const set = (id, text) => { const n = el(id); if (n) n.textContent = text; };
     const effective = boostCurrentA(b.currentDeciamp, powerSource.currentA);
-    if (!b.currentDeciamp) set('evdV3BoostEffective', 'bez podniesienia prądu');
-    else if (!powerSource.known) set('evdV3BoostEffective', 'Silnik użyje: brak odczytu prądu baterii.');
-    else set('evdV3BoostEffective', effective === null ? 'bez podniesienia prądu' : `Silnik użyje: ${fmtA(effective)} (zwykły limit ${fmtA(powerSource.currentA)})`);
-    set('evdV3BoostWarning', powerSource.known && b.currentDeciamp / 10 > powerSource.currentA ? 'Sprawdź, czy bateria i BMS oddadzą ten prąd' : '');
-
     const measured = Number(state.controllerRealtime1?.voltage);
     const volts = measured > 0 ? measured : powerSource.voltageV;
     const amps = effective ?? powerSource.currentA;
@@ -935,32 +1001,7 @@ function boostSection() {
         bigSlider({ id: 'evdV3BoostStrength', label: 'Siła', min: 5, max: 30, step: 1, get: () => b.strength, badge: (v) => `${v} %`, onInput: (v) => change('strength', Math.round(v)) }).row,
     );
     if (isAdvanced()) {
-        const current = node('div', 'evd-v3-limit');
-        const amps = document.createElement('input');
-        amps.type = 'number'; amps.min = '1'; amps.max = '16'; amps.step = '0.1'; amps.className = 'form-input'; amps.id = 'evdV3BoostCurrent';
-        amps.setAttribute('aria-label', 'Prąd w Boost w amperach');
-        const same = document.createElement('input');
-        same.type = 'checkbox'; same.id = 'evdV3BoostSameCurrent'; same.checked = b.currentDeciamp === 0;
-        const sameLabel = node('label', 'evd-v3-limit');
-        sameLabel.append(same, node('span', 'evd-v3-unit', 'jak zwykły limit'));
-        const show = () => { amps.disabled = !read || b.currentDeciamp === 0; amps.value = b.currentDeciamp ? String(b.currentDeciamp / 10) : ''; };
-        show();
-        same.addEventListener('change', () => {
-            // Start from the normal limit, so unticking alone raises nothing.
-            const start = powerSource.known ? clamp(Math.round(powerSource.currentA * 10), 10, 160) : 160;
-            change('currentDeciamp', same.checked ? 0 : start); show();
-        });
-        amps.addEventListener('change', () => {
-            const value = Number(amps.value);
-            if (amps.value !== '' && Number.isFinite(value)) change('currentDeciamp', clamp(Math.round(value * 10), 10, 160));
-            show();
-        });
-        current.append(node('span', 'evd-v3-label', 'Prąd w Boost'), amps, node('span', 'evd-v3-unit', 'A'), sameLabel);
-        const item = node('div', 'evd-rider-item');
-        const effective = node('div', 'evd-v3-effective'); effective.id = 'evdV3BoostEffective';
-        const warning = node('div', 'evd-v3-boost-warn'); warning.id = 'evdV3BoostWarning';
-        item.append(current, effective, warning);
-        grid.append(item, check('evdV3BoostAuto', 'Autoboost w S+', 'autoSPlus', 'W S+ silnik sam dodaje mocy, gdy naciskasz wyraźnie mocniej niż zwykle. Sam uczy się rowerzysty, nic nie trzeba ustawiać.'));
+        grid.append(check('evdV3BoostAuto', 'Autoboost w S+', 'autoSPlus', 'W S+ silnik sam dodaje mocy, gdy naciskasz wyraźnie mocniej niż zwykle. Sam uczy się rowerzysty, nic nie trzeba ustawiać.'));
     }
     const preview = node('div', 'evd-rider-item');
     const levelPick = select('evdV3BoostLevel', 'Podgląd dla poziomu', model.levels.map((l, i) => [String(i), `P${i + 1} (${P.MODES[l.mode].name})`]), String(model.boostLevel),
@@ -976,7 +1017,7 @@ function boostSection() {
         lockPreview(grid, 'Trwa zapis — Boost można zmieniać po jego zakończeniu.');
         lockPreview(actions, '');
     }
-    box.append(grid, preview, node('div', 'evd-v3-muted', BOOST_HELP), line('evdV3BoostStored'), actions);
+    box.append(grid, preview, node('div', 'evd-v3-muted', BOOST_HELP), node('div', 'evd-v3-muted', BOOST_CURRENT_HELP), line('evdV3BoostStored'), actions);
     return box;
 }
 
@@ -1994,6 +2035,8 @@ function bindPresetButtons() {
 
 export function bindModelPanel() {
     window.addEventListener('evd-edited', () => refreshSaveBar());
+    window.addEventListener('evd-limits-edited', followLimitEdit);
+    window.addEventListener('evd-limits-changed', () => { onPowerSourceChanged(); renderBoostCurrent(); });
     window.addEventListener('beforeunload', (event) => {
         if (readDone() && pendingChanges().length) { event.preventDefault(); event.returnValue = ''; }
     });
