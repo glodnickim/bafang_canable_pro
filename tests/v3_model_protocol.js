@@ -28,25 +28,26 @@ const throwsMsg = (name, fn, part) => {
     eq('Boost CRC SMBUS reference', P.crc8Smbus(Uint8Array.from('123456789', (c) => c.charCodeAt(0))), 0xf4);
     const boost = P.boostDefaults();
     const wire = P.encodeBoost(boost);
-    eq('Boost default wire vector', Array.from(wire), [1, 7, 30, 20, 160, 0, 0, 23]);
-    check('Boost defaults round trip', P.decodeBoost(wire).duration === 30 && P.decodeBoost(wire).currentDeciamp === 160);
+    eq('Boost default wire vector', Array.from(wire), [2, 7, 30, 20, 20, 0, 0, 48]);
+    check('Boost defaults round trip', P.decodeBoost(wire).duration === 30 && P.decodeBoost(wire).extraDeciamp === 20);
     // Reference block of the motor's boost_config_defaults() (60 s, no extra current).
-    eq('Boost motor reference vector', Array.from(P.encodeBoost({ ...boost, duration: 60, currentDeciamp: 0 })), [1, 7, 60, 20, 0, 0, 0, 255]);
+    eq('Boost motor reference vector', Array.from(P.encodeBoost({ ...boost, schema: 1, duration: 60, extraDeciamp: null, legacyCurrent: 0 })), [1, 7, 60, 20, 0, 0, 0, 255]);
+    eq('Boost legacy round trip', Array.from(P.encodeBoost(P.decodeBoost(Uint8Array.of(1, 7, 60, 20, 0, 0, 0, 255)))), [1, 7, 60, 20, 0, 0, 0, 255]);
     const badBoost = wire.slice(); badBoost[7] ^= 1;
     throwsMsg('Boost CRC rejected', () => P.decodeBoost(badBoost), 'Boost');
-    for (const [field, values] of Object.entries({ duration: [0, 9, 11, 61], strength: [4, 31], currentDeciamp: [1, 9, 161] })) {
+    for (const [field, values] of Object.entries({ duration: [0, 9, 11, 61], strength: [4, 31], extraDeciamp: [-1, 201] })) {
         for (const value of values) check(`Boost rejects ${field}=${value}`, P.validateBoost({ ...boost, [field]: value }).length > 0);
     }
     // Range edges; byte layout and CRC-8 (poly 0x07, init 0) as in the motor's src/boost_config.c.
-    for (const [field, values] of Object.entries({ duration: [10, 60], strength: [5, 30], currentDeciamp: [0, 10, 160] })) {
+    for (const [field, values] of Object.entries({ duration: [10, 60], strength: [5, 30], extraDeciamp: [0, 10, 200] })) {
         for (const value of values) check(`Boost accepts ${field}=${value}`, P.validateBoost({ ...boost, [field]: value }).length === 0);
     }
-    const off = P.encodeBoost({ enabled: false, allModes: false, autoSPlus: false, duration: 10, strength: 5, currentDeciamp: 160 });
-    eq('Boost edge vector', Array.from(off.subarray(0, 7)), [1, 0, 10, 5, 160, 0, 0]);
+    const off = P.encodeBoost({ ...boost, enabled: false, allModes: false, autoSPlus: false, duration: 10, strength: 5, extraDeciamp: 160 });
+    eq('Boost edge vector', Array.from(off.subarray(0, 7)), [2, 0, 10, 5, 160, 0, 0]);
     eq('Boost edge CRC', off[7], P.crc8Smbus(off.subarray(0, 7)));
     const stored = wire.slice(); stored[6] = 1; stored[7] = P.crc8Smbus(stored.subarray(0, 7));
     check('Boost b6 bit 0 = stored', P.decodeBoost(stored).saved === true && P.decodeBoost(wire).saved === false);
-    for (const [index, value, name] of [[0, 2, 'version'], [1, 0x0f, 'reserved flag'], [5, 1, 'byte 5'], [6, 2, 'byte 6'], [2, 15, 'duration'], [4, 9, 'current']]) {
+    for (const [index, value, name] of [[0, 3, 'version'], [1, 0x0f, 'reserved flag'], [5, 1, 'byte 5'], [6, 2, 'byte 6'], [2, 15, 'duration'], [4, 201, 'current']]) {
         const bad = wire.slice(); bad[index] = value; bad[7] = P.crc8Smbus(bad.subarray(0, 7));
         throwsMsg(`Boost decode rejects ${name} with a good CRC`, () => P.decodeBoost(bad), 'Boost');
     }

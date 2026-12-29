@@ -59,11 +59,13 @@ export const CAP_FULL_EFFORT_RANGE = 1 << 19;
 export const CAP_BOOST = 1 << 20;
 
 export const crc8Smbus = globalThis.evistBoostCrc8;
-/** Largest Boost current on the wire [0.1 A]; the motor cuts it to the normal battery limit + 2 A. */
-export const BOOST_CURRENT_MAX = 160;
-/** Owner's defaults: 30 s (2026-12-28) and 2 A above the normal battery limit (2026-12-29). */
+/**
+ * 0x6038. Schema 2: byte 4 = 0.1 A above the normal battery limit (0..200). Schema 1 (motor up to 0.799):
+ * an absolute value, kept as `legacyCurrent` and sent back unchanged.
+ * Owner's defaults: 30 s (2026-12-28) and 2 A above the normal limit (2026-12-29).
+ */
 export function boostDefaults() {
-    return { enabled: true, allModes: true, autoSPlus: true, duration: 30, strength: 20, currentDeciamp: BOOST_CURRENT_MAX };
+    return { enabled: true, allModes: true, autoSPlus: true, duration: 30, strength: 20, extraDeciamp: 20, schema: 2 };
 }
 export function validateBoost(value) {
     const errors = [];
@@ -71,19 +73,24 @@ export function validateBoost(value) {
     for (const key of ['enabled', 'allModes', 'autoSPlus']) if (typeof value[key] !== 'boolean') errors.push(key);
     if (!Number.isInteger(value.duration) || value.duration < 10 || value.duration > 60 || value.duration % 10) errors.push('czas');
     if (!Number.isInteger(value.strength) || value.strength < 5 || value.strength > 30) errors.push('siła');
-    if (!Number.isInteger(value.currentDeciamp) || (value.currentDeciamp !== 0 && (value.currentDeciamp < 10 || value.currentDeciamp > 160))) errors.push('prąd');
+    if (value.schema === 1) {
+        if (value.extraDeciamp !== null || !Number.isInteger(value.legacyCurrent) || (value.legacyCurrent !== 0 && (value.legacyCurrent < 10 || value.legacyCurrent > 160))) errors.push('prąd');
+    } else if (value.schema === 2) {
+        if (!Number.isInteger(value.extraDeciamp) || value.extraDeciamp < 0 || value.extraDeciamp > 200) errors.push('prąd');
+    } else errors.push('nieznany schemat');
     return errors;
 }
 export function encodeBoost(value) {
     const errors = validateBoost(value);
     if (errors.length) throw new Error(`Niepoprawne ustawienia Boost: ${errors.join(', ')}`);
-    const bytes = Uint8Array.of(1, (value.enabled ? 1 : 0) | (value.allModes ? 2 : 0) | (value.autoSPlus ? 4 : 0), value.duration, value.strength, value.currentDeciamp, 0, 0, 0);
+    const bytes = Uint8Array.of(value.schema, (value.enabled ? 1 : 0) | (value.allModes ? 2 : 0) | (value.autoSPlus ? 4 : 0), value.duration, value.strength, value.schema === 1 ? value.legacyCurrent : value.extraDeciamp, 0, 0, 0);
     bytes[7] = crc8Smbus(bytes.subarray(0, 7));
     return bytes;
 }
 export function decodeBoost(bytes) {
-    if (!bytes || bytes.length !== 8 || bytes[0] !== 1 || (bytes[1] & 0xf8) || bytes[5] !== 0 || (bytes[6] & 0xfe) || crc8Smbus(bytes.subarray(0, 7)) !== bytes[7]) throw new Error('Niepoprawny obiekt Boost');
-    const value = { enabled: !!(bytes[1] & 1), allModes: !!(bytes[1] & 2), autoSPlus: !!(bytes[1] & 4), duration: bytes[2], strength: bytes[3], currentDeciamp: bytes[4], saved: !!(bytes[6] & 1) };
+    if (bytes && bytes.length === 8 && ![1, 2].includes(bytes[0])) throw new Error(`Nieznany schemat Boost: ${bytes[0]}`);
+    if (!bytes || bytes.length !== 8 || (bytes[1] & 0xf8) || bytes[5] !== 0 || (bytes[6] & 0xfe) || crc8Smbus(bytes.subarray(0, 7)) !== bytes[7]) throw new Error('Niepoprawny obiekt Boost');
+    const value = { enabled: !!(bytes[1] & 1), allModes: !!(bytes[1] & 2), autoSPlus: !!(bytes[1] & 4), duration: bytes[2], strength: bytes[3], extraDeciamp: bytes[0] === 1 ? null : bytes[4], schema: bytes[0], ...(bytes[0] === 1 ? { legacyCurrent: bytes[4] } : {}), saved: !!(bytes[6] & 1) };
     if (validateBoost(value).length) throw new Error('Niepoprawne ustawienia Boost');
     return value;
 }

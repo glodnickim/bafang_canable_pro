@@ -120,7 +120,19 @@ function check(name, ok) { console.log(`  ${ok ? 'PASS' : 'FAIL'} ${name}`); if 
  check('bad Boost in a file is skipped', panel.loadModelFromBackup({boost:{...file.boost,strength:99}}).skipped.length===1 && m.boost.strength===30);
  panel.restoreModelFromRead();
  check('undo returns to the read Boost', m.boost.strength===m.boostBaseline.strength);
- check('effective current: min(set, limit+2, 16), else none', panel.boostCurrentA(160,15)===16 && panel.boostCurrentA(160,12)===14 && panel.boostCurrentA(150,15)===null && panel.boostCurrentA(0,15)===null && panel.boostCurrentA(160,18)===null);
+ for (const [legacy, expected] of [[0, 0], [160, 20], [120, 35]]) {
+  m.boostBaseline = {...m.boost, extraDeciamp:35}; m.boost.extraDeciamp = 50;
+  const result = panel.loadModelFromBackup({boost:{...file.boost, schema:1, extraDeciamp:null, legacyCurrent:legacy}});
+  check(`legacy backup ${legacy}`, m.boost.extraDeciamp===expected && (legacy !== 120 || result.skipped.length===1));
+ }
+ m.boost = {...m.boost, schema:2, extraDeciamp:200}; delete m.boost.legacyCurrent; m.boostBaseline = {...m.boost, extraDeciamp:20};
+ panel.loadModelFromBackup({boost:{...m.boost, schema:1, extraDeciamp:null, legacyCurrent:130}});
+ check('old backup: the current read from the motor stays, not an unsaved edit', m.boost.extraDeciamp===20, JSON.stringify(m.boost));
+ m.boost = {...file.boost, schema:1, extraDeciamp:null, legacyCurrent:120}; m.boostBaseline = {...m.boost};
+ panel.loadModelFromBackup({boost:file.boost});
+ check('new backup keeps legacy current', m.boost.schema===1 && m.boost.legacyCurrent===120);
+ m.boost = {...file.boost}; m.boostBaseline = {...file.boost};
+
 
  // ---- review: nothing that was not sent, or not stored by the controller, is called saved ----
  const fire=(data)=>{for(const fn of listeners.message || []) fn({data});};

@@ -153,7 +153,7 @@ function createV3ConfigTransport(canbus, {
             return exclusive(async (stale) => {
                 if (capsNow() === null || !(capsNow() & CAP_BOOST)) return refused('brak obsługi Boost w ostatnim CAPS');
                 const data = Array.from(bytes);
-                if (data.length !== 8 || !data.every((b) => Number.isInteger(b) && b >= 0 && b <= 255) || data[0] !== 1 || (data[1] & 0xf8) || data[2] < 10 || data[2] > 60 || data[2] % 10 || data[3] < 5 || data[3] > 30 || (data[4] !== 0 && (data[4] < 10 || data[4] > 160)) || data[5] !== 0 || data[6] !== 0 || data[7] !== crc8Smbus(data.slice(0, 7))) return { ok: false, error: 'niepoprawne ustawienia Boost' };
+                if (data.length !== 8 || !data.every((b) => Number.isInteger(b) && b >= 0 && b <= 255) || (data[0] !== 1 && data[0] !== 2) || (data[1] & 0xf8) || data[2] < 10 || data[2] > 60 || data[2] % 10 || data[3] < 5 || data[3] > 30 || (data[0] === 2 ? data[4] > 200 : data[4] !== 0 && (data[4] < 10 || data[4] > 160)) || data[5] !== 0 || data[6] !== 0 || data[7] !== crc8Smbus(data.slice(0, 7))) return { ok: false, error: 'niepoprawne ustawienia Boost' };
                 // The motor may have been swapped while the USB adapter stayed connected: ask it right before the write.
                 await readCapsNow();
                 if (stale() || !((capsNow() ?? 0) & CAP_BOOST)) return refused('ten silnik nie potwierdził obsługi Boost');

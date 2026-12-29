@@ -72,8 +72,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
                 if (${supported}) {
                     state.lastControllerP1 = { current_limit: 12, system_voltage: 48 };
                     m.caps = { model: true, modelWritable: true, rider: true, boost: true, persistState: 0 };
-                    m.boost = { enabled: true, allModes: false, autoSPlus: true, duration: 30, strength: 20, currentDeciamp: 160 };
-                    m.boostBaseline = { ...m.boost, currentDeciamp: 0 };
+                    m.boost = { enabled: true, allModes: false, autoSPlus: true, duration: 30, strength: 20, extraDeciamp: 20, schema: 2 };
+                    m.boostBaseline = { ...m.boost, extraDeciamp: 0 };
                     m.boostSaved = true; m.discovered = true;
                 }
                 window.__p.setProfilesView('${view}');
@@ -108,12 +108,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
             updateEbicsUI('controller_params_1', { fromFile: true }); note();
             state.lastControllerP1 = { ...p1 };
             updateEbicsUI('controller_params_1'); note();
-            // "+1 A" stays 1 A above the limit while the limit is edited, also through the 16 A ceiling and back.
+            // The extra stays unchanged while the limit is edited.
             const m = window.__p._modelForTests, extra = () => document.getElementById('evdV3BoostExtra');
-            extra().value = '1'; extra().dispatchEvent(new Event('change')); out.push(String(m.boost.currentDeciamp));
+            extra().value = '1'; extra().dispatchEvent(new Event('change')); out.push(String(m.boost.extraDeciamp));
             for (const amps of ['10', '15', '12']) {
                 const limit = place().querySelector('input'); limit.value = amps; limit.dispatchEvent(new Event('change'));
-                out.push(String(m.boost.currentDeciamp));
+                out.push(String(m.boost.extraDeciamp));
             }
             // A new read with another limit: what the field shows then counts, not the choice made before it.
             state.lastControllerP1 = { ...p1, current_limit: 10 };
@@ -123,7 +123,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
             return out;
         })()`);
         console.log(follow.join('\n'));
-        const want = [/^Up to 14 A.*allow it\.$/, /Maximum battery current/, /Up to 16 A.*Counted from 14 A.*the motor has 12 A/, /Up to 15 A.*Counted from 13 A.*comes from a file/, /^Up to 14 A.*allow it\.$/, /^130$/, /^110$/, /^159$/, /^130$/, /^2$/, /^2$/];
+        const want = [/^Up to 14 A.*allow it\.$/, /Maximum battery current/, /Up to 16 A.*Counted from 14 A.*the motor has 12 A/, /Up to 15 A.*Counted from 13 A.*comes from a file/, /^Up to 14 A.*allow it\.$/, /^10$/, /^10$/, /^10$/, /^10$/, /^1$/, /^1$/];
         if (!want.every((re, i) => re.test(follow[i]))) throw new Error('Boost current does not follow the limit');
         console.log('page errors:', errors.length ? errors : 'none');
     } finally {

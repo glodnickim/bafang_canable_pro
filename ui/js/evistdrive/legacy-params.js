@@ -333,7 +333,7 @@ function createField(container, target, descriptor) {
             target[descriptor.key] = toNative(value);
             descriptor.onChange?.();
         };
-        input.addEventListener('change', () => { updateValue(true); limitsChanged('evd-limits-edited'); limitsChanged(); });
+        input.addEventListener('change', () => { updateValue(true); limitsChanged(); });
         if (descriptor.liveUpdate) input.addEventListener('input', () => updateValue(false));
         // CB-025: chart -> box. The limp-mode chart writes the draft and then asks every
         // control bound to that key to repaint, so the number here follows the handle.

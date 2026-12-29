@@ -245,8 +245,8 @@ mod.registerHooks({
         x.dispatch(type);
     };
     for (const [id, value, key, expected] of [['evdV3BoostDuration', 40, 'duration', 40], ['evdV3BoostModes', 'b', 'allModes', false],
-        ['evdV3BoostExtra', 2, 'currentDeciamp', 160], ['evdV3BoostExtra', 0, 'currentDeciamp', 0]]) {
-        await reset(); m.boost.currentDeciamp = 100; m.boostBaseline.currentDeciamp = 100; stored.currentDeciamp = 100; panel.renderPanel(); move(25);
+        ['evdV3BoostExtra', 2, 'extraDeciamp', 20], ['evdV3BoostExtra', 0, 'extraDeciamp', 0]]) {
+        await reset(); m.boost.extraDeciamp = 100; m.boostBaseline.extraDeciamp = 100; stored.extraDeciamp = 100; panel.renderPanel(); move(25);
         let disabled;
         hooks.writeBoost = () => {
             disabled = ['evdV3BoostExtra', 'evdV3BoostStrength', 'evdV3BoostAuto', id].map((x) => byId(x).disabled);
