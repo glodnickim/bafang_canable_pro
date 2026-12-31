@@ -143,7 +143,7 @@ mod.registerHooks({
             ax.min < ax.max && (!stepTol(a) || !stepTol(b) || Math.abs(a - b) / v < 0.03));
     }
     const switched = panel.changeModeNative(P.factoryLevels()[0], 2);
-    check('ECO 95 to SPORT clamps to 155 percent', switched.clipped && switched.level.assist === 0 && panel.nativeValue(switched.level, 'assist') === 155);
+    check('ECO 100 to SPORT clamps to 150 percent', switched.clipped && switched.level.assist === 0 && panel.nativeValue(switched.level, 'assist') === 150);
 
     panel.bindModelPanel();
 
@@ -222,7 +222,7 @@ mod.registerHooks({
     check('simple: shared pressure sliders', simple.has('INPUT:evdV3PressStart') && simple.has('INPUT:evdV3PressRide'));
     check('simple: link to advanced thresholds', simple.has('BUTTON:evdV3PressureToAdvanced'));
     check('simple: no attack/release/carry/range', ![0, 1, 2, 3, 4].some((i) => ['attack', 'release', 'carry', 'range'].some((k) => byId(`evdV3-${i}-${k}`))));
-    check('simple support displays native percent', byId('evdV3-0-assist').getAttribute('aria-valuetext') === '95 %');
+    check('simple support displays native percent', byId('evdV3-0-assist').getAttribute('aria-valuetext') === '100 %');
     check('simple: no retired angle LS control', !simple.has('INPUT:evdV3AngleLs') && !byId('evdV3AngleSimple'));
     check('simple: no rider, charts, hardware', !byId('evdV3Rider') && !byId('evdV3ChartEffort') && !byId('evdV3Hardware'));
     for (let i = 0; i < 5; i++) {

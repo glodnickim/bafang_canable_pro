@@ -43,8 +43,8 @@ const LEGEND = [
     { name: 'Asysta (Assist)', short: 'Ile silnik dokłada do Twojego nacisku.', full: 'Przełożenie wspomagania w % (ta sama liczba co na HMI): mnoży to, co daje mapa. W prawo więcej asysty przy tym samym nacisku. Tryb pozwala na ×0,5…×2 swojej wartości domyślnej.' },
     { name: 'Moc maks. (Max Power)', short: 'Sufit mocy z baterii na tym poziomie.', full: 'Sufit mocy pobieranej z baterii na tym poziomie. Limit baterii i prądu fazy zostają nadrzędne. Skrajnie w prawo albo „limit sprzętu” (65000) = bez limitu trybu. Mniej W = spokojniej przy wysokiej kadencji i prędkości. Zmiana trybu ustawia jego domyślną moc.' },
     { name: 'Kop na starcie (Start)', short: 'Dodatkowa siła przy ruszaniu z miejsca. 0 = wyłączony.', full: 'Kop przy ruszaniu (stan Start: tylko z postoju, poniżej 6 km/h, gaśnie do 50 obr/min). Liczba = nacisk, przy którym kop jest pełny: w lewo (mniej kg) mocniejszy kop, w prawo słabszy. Skrajnie w prawo = Start wyłączony.' },
-    { name: 'Narastanie (Attack)', adv: true, short: 'Jak szybko silnik dochodzi do mocy.', full: 'Jak szybko silnik dochodzi do mocy po naciśnięciu pedału. Liczba = czas od zera do 65 % prądu silnika (do 100 % ok. 1,5 × dłużej): w lewo szybciej, w prawo łagodniej. Każdy tryb ma własną granicę szybkości: ECO 3,1 s, TRAIL i AUTO 2,4 s, SPORT 1,8 s. Szybciej się nie da — wybierz mocniejszy tryb.' },
-    { name: 'Opadanie (Release)', adv: true, short: 'Jak szybko asysta gaśnie, gdy odpuszczasz.', full: 'Jak szybko wspomaganie opada, gdy odpuszczasz nacisk. Liczba = czas opadania z 65 % prądu silnika do zera: w lewo szybciej gaśnie, w prawo silnik dłużej trzyma moc.' },
+    { name: 'Narastanie (Attack)', adv: true, short: 'Jak szybko silnik dochodzi do mocy.', full: 'Jak szybko silnik dochodzi do mocy po naciśnięciu pedału. Liczba = czas od zera do 2/3 prądu silnika (do 100 % ok. 1,5 × dłużej): w lewo szybciej, w prawo łagodniej. Najszybciej 0,27 s (0,4 s do pełnego prądu), jednakowo w każdym trybie.' },
+    { name: 'Opadanie (Release)', adv: true, short: 'Jak szybko asysta gaśnie, gdy odpuszczasz.', full: 'Jak szybko wspomaganie opada, gdy odpuszczasz nacisk. Liczba = czas opadania z 2/3 prądu silnika do zera: w lewo szybciej gaśnie, w prawo silnik dłużej trzyma moc.' },
     { name: 'Dopych (Carry)', adv: true },
     { name: 'Zakres (Range)', adv: true, short: 'Przy jakim nacisku asysta dochodzi do 100 %.', full: 'Jaki wysiłek daje pełne wyjście mapy wysiłku. Liczba = nacisk (przy 60 obr/min), przy którym asysta dochodzi do 100 %: w lewo pełna asysta przy lżejszym nacisku, w prawo trzeba mocniej nacisnąć. Działa tylko z włączoną mapą wysiłku.' },
     { name: 'Max Torque', adv: true, short: 'Sufit momentu silnika (% dozwolonego Iq, nie Nm).', full: 'Sufit momentu silnika: ułamek dozwolonego prądu Iq. Obcina mapę i kop Start; najbardziej czuć go pod górę i przy ruszaniu. Zmiana trybu ustawia jego domyślny Max Torque.' },
@@ -135,7 +135,7 @@ export function nativeValue(level, key, t0 = 30) {
     if (key === 'assist') return eff.ratioPct;
     if (key === 'attack') return eff.attackRealMs / 1000;
     if (key === 'release') return eff.releaseMs / 1000;
-    if (key === 'start') return P.startFullForceKg(level) ?? 0;
+    if (key === 'start') return P.startFullForceKg(level, t0) ?? 0;
     if (key === 'carry') return P.carryLimits(level, !!model.caps?.carryV2).pct;
     return P.fullEffortKg(60, level, t0);
 }
@@ -381,7 +381,7 @@ function correctionSlider(index, spec) {
         const ends = [first, 100].sort((a, b) => nativeValue(at(a), spec.key, t0) - nativeValue(at(b), spec.key, t0));
         const preview = spec.key === 'range' && !model.riderBaseline ? ' · podgląd: siła domyślna' : '';
         const warning = spec.key === 'assist' && nativeValue(level, 'assist', t0) > 1000 ? ' · HMI: maks. 1000%' : '';
-        const part = spec.key === 'attack' ? ` do 65 % prądu (do 100 % ok. ${fmtNum(nativeValue(level, 'attack', t0) / P.RATE_SCALE, 1)} s)` : spec.key === 'release' ? ' z 65 % prądu' : '';
+        const part = spec.key === 'attack' ? ` do 2/3 prądu (do 100 % ok. ${fmtNum(nativeValue(level, 'attack', t0) / P.RATE_SCALE, 1)} s)` : spec.key === 'release' ? ' z 2/3 prądu' : '';
         return `${label}${nativeText(level, spec.key, t0)}${part}${spec.key === 'range' ? ' @60' : ''} · tryb: ${span(ends[0])}–${span(ends[1])}${preview}${warning}`;
     }
     if (isAdvanced()) {
@@ -566,7 +566,7 @@ const START_DEMO = { forceKg: 12, rpmPerS: 15, riseS: 0.3, endS: 4 };
 export function startDemoShare(level, tS) {
     if (tS >= START_DEMO.endS) return 0;
     const rise = Math.min(1, tS / START_DEMO.riseS);
-    return P.startTarget(START_DEMO.forceKg, level) * rise * P.startFade(tS * START_DEMO.rpmPerS);
+    return P.startTarget(START_DEMO.forceKg, level, model.rider.riderStrengthX10kg / 10) * rise * P.startFade(tS * START_DEMO.rpmPerS);
 }
 
 function miniChart(index) {
@@ -1246,22 +1246,22 @@ export function refreshCharts() {
     }
 
     // (b) Start target vs force, selected level
-    const fFull = P.startFullForceKg(sel);
+    const fFull = P.startFullForceKg(sel, t0);
     drawLineChart(el('evdV3ChartStart'), {
         xLabel: 'nacisk [kg]', yLabel: 'Iq_start [% maks.]', yUnit: '%', xMax: 30, yMax: 100,
         series: [
-            { label: `P${model.chartLevel + 1} ${P.MODES[sel.mode].name}`, color: LEVEL_COLORS[model.chartLevel], width: 3, points: sample((f) => 100 * P.startTarget(f, sel), 30) },
-            { label: 'Kop domyślny trybu', color: '#94a3b8', dash: true, points: sample((f) => 100 * P.startTarget(f, { ...sel, start: 50 }), 30) },
+            { label: `P${model.chartLevel + 1} ${P.MODES[sel.mode].name}`, color: LEVEL_COLORS[model.chartLevel], width: 3, points: sample((f) => 100 * P.startTarget(f, sel, t0), 30) },
+            { label: 'Kop domyślny trybu', color: '#94a3b8', dash: true, points: sample((f) => 100 * P.startTarget(f, { ...sel, start: 50 }, t0), 30) },
         ],
         vlines: fFull ? [{ x: fFull, label: `F_full ${fmtNum(fFull, 1)} kg`, color: LEVEL_COLORS[model.chartLevel] }] : [],
         hlines: [{ y: sel.maxTorquePct, label: 'Max Torque', color: '#dc2626' }],
     });
     const startNote = el('evdV3ChartStartNote');
     if (startNote) startNote.textContent = sel.start === 0 ? 'Kop wyłączony, przy ruszaniu działa tylko zwykła mapa.'
-        : `Pełny kop trybu przy ${fmtNum(P.ctrlKgToKg(P.MODES[sel.mode].fFullKg), 1)} kg, po korekcie ${fmtNum(fFull, 1)} kg. Start tylko dokłada do zwykłej mapy.`;
+        : `Pełny kop trybu przy ${fmtNum(P.startFullForceKg({ ...sel, start: 50 }, t0), 1)} kg, po korekcie ${fmtNum(fFull, 1)} kg. Start tylko dokłada do zwykłej mapy.`;
 
     // (c) fade vs cadence
-    const atForce = P.startTarget(model.chartForce, sel);
+    const atForce = P.startTarget(model.chartForce, sel, t0);
     drawLineChart(el('evdV3ChartFade'), {
         xLabel: 'kadencja [obr/min]', yLabel: 'udział / cel [%]', yUnit: '%', xMax: 70, yMax: 100,
         series: [

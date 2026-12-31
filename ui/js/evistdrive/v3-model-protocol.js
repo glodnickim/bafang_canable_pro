@@ -130,15 +130,15 @@ export const REASON_TEXT = Object.freeze({
 // Per mode: the firmware v3_model_defaults[] (ratio %, attack/release ms of the full scale,
 // internal profile values for start/carry) plus the plan defaults of 2026-11-14:
 // Max Power / Max Torque, the effort map (`s` = share of full scale at full effort),
-// and Start `fFullKg` (pedal force for the full
+// and Start percentage of rider strength (pedal force for the full
 // start target). Firmware stays the source of truth; the panel shows what it reads back.
 export const MODES = Object.freeze([
-    { id: 0, name: 'ECO', short: 'E', ratio: 95, attackMs: 3500, releaseMs: 2334, start: 40, carry: 20, powerPct: 50, torquePct: 80, s: 0.15, fFullKg: 35 },
-    { id: 1, name: 'TRAIL', short: 'T', ratio: 215, attackMs: 2800, releaseMs: 1867, start: 60, carry: 70, powerPct: 75, torquePct: 100, s: 0.33, fFullKg: 28 },
-    { id: 2, name: 'SPORT', short: 'S', ratio: 310, attackMs: 2200, releaseMs: 1467, start: 80, carry: 50, powerPct: 100, torquePct: 100, s: 0.47, fFullKg: 24 },
-    { id: 3, name: 'SPORT+', short: 'S+', ratio: 525, attackMs: 1100, releaseMs: 734, start: 90, carry: 80, powerPct: 100, torquePct: 100, s: 0.77, fFullKg: 20, progressive: true },
-    { id: 4, name: 'BOOST', short: 'B', ratio: 525, attackMs: 1300, releaseMs: 867, start: 80, carry: 50, powerPct: 100, torquePct: 100, s: 1.0, fFullKg: 16 },
-    { id: 5, name: 'AUTO', short: 'AUTO', ratio: 215, attackMs: 2800, releaseMs: 1867, start: 60, carry: 60, powerPct: 75, torquePct: 100, s: 0.33, fFullKg: 28 },
+    { id: 0, name: 'ECO', short: 'E', ratio: 100, attackMs: 3500, releaseMs: 2334, start: 40, carry: 20, powerPct: 50, torquePct: 80, s: 614 / 4096, startPct: 58 },
+    { id: 1, name: 'TRAIL', short: 'T', ratio: 200, attackMs: 2800, releaseMs: 1867, start: 60, carry: 70, powerPct: 75, torquePct: 100, s: 1352 / 4096, startPct: 47 },
+    { id: 2, name: 'SPORT', short: 'S', ratio: 300, attackMs: 2200, releaseMs: 1467, start: 80, carry: 50, powerPct: 100, torquePct: 100, s: 1925 / 4096, startPct: 40 },
+    { id: 3, name: 'SPORT+', short: 'S+', ratio: 500, attackMs: 1100, releaseMs: 734, start: 90, carry: 80, powerPct: 100, torquePct: 100, s: 3154 / 4096, startPct: 33 },
+    { id: 4, name: 'BOOST', short: 'B', ratio: 500, attackMs: 1300, releaseMs: 867, start: 80, carry: 50, powerPct: 100, torquePct: 100, s: 1.0, startPct: 27 },
+    { id: 5, name: 'AUTO', short: 'AUTO', ratio: 200, attackMs: 2800, releaseMs: 1867, start: 60, carry: 60, powerPct: 75, torquePct: 100, s: 1352 / 4096, startPct: 47 },
 ]);
 
 // Firmware (05dd914, OWNER-DEC-20261114): a mode's default Max Power is a share of the battery power
@@ -159,13 +159,14 @@ export function modeDefaultPowerW(modeId) {
 export const CORRECTIONS = Object.freeze(['assist', 'attack', 'release', 'start', 'carry', 'range']);
 const LEVEL_KEYS = Object.freeze(['mode', ...CORRECTIONS, 'maxPowerW', 'maxTorquePct']);
 
-/** Factory preset: level i -> mode i (ECO..BOOST), all corrections 50, mode default limits. */
+/** Factory preset, same as the firmware v3_model_factory(): level i -> mode i, corrections 50 except these. */
+const FACTORY_SLIDERS = Object.freeze({ 3: { assist: 40 }, 4: { attack: 30, release: 40, range: 70 } });
 export function factoryLevels() {
     return Array.from({ length: LEVEL_COUNT }, (_, index) => {
         const mode = MODES[index];
         return {
             mode: mode.id, assist: 50, attack: 50, release: 50, start: 50, carry: 50, range: 50,
-            maxPowerW: modeDefaultPowerW(mode.id), maxTorquePct: mode.torquePct,
+            maxPowerW: modeDefaultPowerW(mode.id), maxTorquePct: mode.torquePct, ...FACTORY_SLIDERS[mode.id],
         };
     });
 }
@@ -231,15 +232,8 @@ export function assistMultiplier(level) {
     return assistCap ? Math.min(raw, ASSIST_MAX_PCT / MODES[level.mode].ratio) : raw;
 }
 
-/**
- * Shortest rise 0 -> 65 % of the phase current. The firmware also limits pedalling with the mode's
- * factory rise (v3_factory_rise: 40960 / (250 - (accel - 1) x 32), halved), so a faster Attack
- * changes nothing: ECO 3,1 s, TRAIL / AUTO 2,4 s, SPORT 1,8 s; SPORT+ / BOOST are not limited.
- */
-const FACTORY_ACCEL = Object.freeze([4, 5, 6, 8, 8, 5]);
-export function attackFloorMs(modeId) {
-    return Math.round(819200 / Math.floor(40960 / (250 - (FACTORY_ACCEL[modeId] - 1) * 32)));
-}
+/** Minimum time to two thirds of full current (400 ms to full scale). */
+export function attackFloorMs() { return 267; }
 
 /**
  * What a level resolves to before the hard limits and safety cut-offs (same formulas as the
@@ -255,10 +249,8 @@ export function effectiveValues(level) {
     const ratioQ16 = mode.ratio * m('assist');
     return {
         ratioPct: assistCap ? Math.min(ratioQ16 / q, ASSIST_MAX_PCT) : ratioQ16 / q,
-        // S+: the ratio is the ceiling; the progression slope scales the same way.
-        slope: mode.progressive ? (524 * m('assist') + 100) / 200 / q : null,
         attackMs: Math.floor((mode.attackMs * q + m('attack') / 2) / m('attack')),
-        // What the motor really reaches: the mode's own rise rate caps Attack (see attackFloorMs).
+        // The drive ramp has a common minimum of 400 ms to full scale.
         attackRealMs: Math.max(attackFloorMs(mode.id), Math.floor((mode.attackMs * q + m('attack') / 2) / m('attack'))),
         releaseMs: Math.floor((mode.releaseMs * q + m('release') / 2) / m('release')),
         start: level.start === 0 ? 0 : Math.floor((mode.start * m('start') + 32768) / q),
@@ -271,9 +263,9 @@ export function effectiveValues(level) {
 
 // Effort map (plan: "Mapa wysiłku: definicja", LEAD-DEC-20261114-EFFORT-MAP-DEF).
 export const EFFORT_CADENCE_CAP = 150;
-export const EFFORT_CADENCE_ZERO = 190;
+export const EFFORT_CADENCE_ZERO = 200;
 
-/** T_max(cad) = T0 * (1 - min(cad,150)/190), in CONTROL kg (CLU / 100, what firmware compares). */
+/** T_max(cad) = T0 * (1 - min(cad,150)/200), in CONTROL kg (CLU / 100, what firmware compares). */
 export function tMaxKg(cadenceRpm, t0Kg) {
     return t0Kg * (1 - Math.min(Math.max(cadenceRpm, 0), EFFORT_CADENCE_CAP) / EFFORT_CADENCE_ZERO);
 }
@@ -324,7 +316,7 @@ export function effortFull(level) {
 }
 
 /** Share of the full current that the attack / release times and the start kick refer to (assist_v3_e2_to_iq_q8). */
-export const RATE_SCALE = 0.65;
+export const RATE_SCALE = 2 / 3;
 
 /** Progressive effort curve, always full scale at x >= 1. */
 export function effortCurve(x) {
@@ -362,21 +354,21 @@ export function effortOutput(forceKg, cadenceRpm, level, t0Kg) {
 }
 
 /**
- * Start target (plan step 3): Iq_start = 0.65 P x MaxTorque x min(1, F / F_full), where the Start
+ * Start target (plan step 3): Iq_start = 2/3 P x MaxTorque x min(1, F / F_full), where the Start
  * correction scales F_full (F_full / multiplier) and 0 switches the Start state off. F_full is in
  * control units in firmware (full_force[] CLU); forceKg here is physical. Share of P (0..1).
  */
-export function startTarget(forceKg, level) {
+export function startTarget(forceKg, level, t0Kg = 60) {
     const mode = MODES[level.mode];
     if (!mode || level.start === 0) return 0;
-    const fFull = mode.fFullKg / multiplier(level.start);
+    const fFull = t0Kg * mode.startPct / 100 / multiplier(level.start);
     return RATE_SCALE * (level.maxTorquePct / 100) * Math.min(1, kgToCtrlKg(Math.max(0, forceKg)) / fFull);
 }
 
 /** Physical kg for the full Kop (null when off). */
-export function startFullForceKg(level) {
+export function startFullForceKg(level, t0Kg = 60) {
     const mode = MODES[level.mode];
-    return mode && level.start !== 0 ? ctrlKgToKg(mode.fFullKg / multiplier(level.start)) : null;
+    return mode && level.start !== 0 ? ctrlKgToKg(t0Kg * mode.startPct / 100 / multiplier(level.start)) : null;
 }
 /** Start fade with cadence: full up to 25 rpm, 0 at 50 rpm (speed 12 km/h and 4 s also end it). */
 export function startFade(cadenceRpm) {

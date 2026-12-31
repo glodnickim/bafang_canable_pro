@@ -20,7 +20,7 @@ const throwsMsg = (name, fn, part) => {
     const P = await import(pathToFileURL(path.join(__dirname, '..', 'ui', 'js', 'evistdrive', 'v3-model-protocol.js')).href);
     const seal = (b) => { const c = P.crc16(b, b.length - 2); b[b.length - 2] = c & 0xFF; b[b.length - 1] = c >> 8; return b; };
 
-    const boost = P.factoryLevels()[4];
+    const boost = { ...P.factoryLevels()[4], range: 50 };
     near('factory preview BOOST full effort (firmware V3_BOOST_E_FULL_Q12 3000)', P.effortFull(boost), 3000 / 4096);
     near('new range 100 halves BOOST', P.effortFull({ ...boost, range: 100 }), 1500 / 4096);
     near('factory preview SPORT+ full effort 1.0', P.effortFull(P.factoryLevels()[3]), 1);
@@ -86,16 +86,16 @@ const throwsMsg = (name, fn, part) => {
     const lvB = P.factoryLevels();
     P.setAssistCap(true);
     eq('BOOST assist 100 capped at 800 %', P.effectiveValues({ ...lvB[4], assist: 100 }).ratioPct, 800);
-    near('BOOST assist 50 = 525 %', P.effectiveValues(lvB[4]).ratioPct, 525);
-    eq('ECO assist 100 = 190 % (below cap)', Math.round(P.effectiveValues({ ...lvB[0], assist: 100 }).ratioPct), 190);
+    near('BOOST assist 50 = 525 %', P.effectiveValues(lvB[4]).ratioPct, 500);
+    eq('ECO assist 100 = 190 % (below cap)', Math.round(P.effectiveValues({ ...lvB[0], assist: 100 }).ratioPct), 200);
     P.setAssistCap(false);
-    eq('0.707 (no bit 14): BOOST assist 100 = 1050 %', P.effectiveValues({ ...lvB[4], assist: 100 }).ratioPct, 1050);
+    eq('0.707 (no bit 14): BOOST assist 100 = 1050 %', P.effectiveValues({ ...lvB[4], assist: 100 }).ratioPct, 1000);
     P.setAssistCap(true);
     eq('CAPS bit 14 parsed', P.CAP_ASSIST_800, 1 << 14);
 
     // ---- chart math ----
     near('T_max at 0 rpm = T0', P.tMaxKg(0, 30), 30);
-    near('T_max at 95 rpm', P.tMaxKg(95, 30), 15);
+    near('T_max at 95 rpm', P.tMaxKg(95, 30), 15.75);
     near('T_max capped at 150 rpm', P.tMaxKg(180, 30), P.tMaxKg(150, 30));
     near('u(0.3) linear', P.effortCurve(0.3), 0.18);
     near('u(0.6) knee = 0.8', P.effortCurve(0.6), 0.44);
@@ -106,8 +106,8 @@ const throwsMsg = (name, fn, part) => {
     near('e_full S at range 50', P.effortFull(lv[2]), 1);
     near('e_full S at range 100 halves', P.effortFull({ ...lv[2], range: 100 }), 0.5);
     near('e_full S at range 0 doubles', P.effortFull({ ...lv[2], range: 0 }), 2);
-    eq('mode table s', P.MODES.map((m) => m.s), [0.15, 0.33, 0.47, 0.77, 1.0, 0.33]);
-    eq('mode table F_full', P.MODES.map((m) => m.fFullKg), [35, 28, 24, 20, 16, 28]);
+    eq('mode table s', P.MODES.map((m) => m.s), [614 / 4096, 1352 / 4096, 1925 / 4096, 3154 / 4096, 1, 1352 / 4096]);
+    eq('mode table F_full', P.MODES.map((m) => m.startPct), [58, 47, 40, 33, 27, 47]);
     // Physical kg <-> control kg (CLU / 100), firmware torque_input.h tables (REVIEW-...-AGENT2-20261118).
     near('T0 30 = 16.6 kg physical', P.ctrlKgToKg(30), 16.60, 0.01);
     near('T0 60 = 26.3 kg physical (sensor saturation 6000 CLU)', P.ctrlKgToKg(60), 26.33, 0.01);
@@ -125,17 +125,17 @@ const throwsMsg = (name, fn, part) => {
     near('BOOST knee x = 0.5', P.effortOutput(P.ctrlKgToKg(0.5 * P.effortFull(lv[4]) * tMax60),60,lv[4],30).x,0.5);
     near('BOOST full output is P', P.effortOutput(fullKgBoost,60,lv[4],30).output,1);
     const ecoFull = P.effortOutput(P.ctrlKgToKg(tMax60), 60, lv[0], 30, true);
-    near('ECO v2 full effort = s 0.15 (Max Torque 80 % does not cap)', ecoFull.output, 0.15, 1e-9);
+    near('ECO v2 full effort = s 0.15 (Max Torque 80 % does not cap)', ecoFull.output, 614 / 4096, 1e-9);
     const sAssist = P.effortOutput(25, 60, { ...lv[3], assist: 100, maxTorquePct: 100 }, 30, true);
     eq('S+ v2 assist 100 at full effort capped at Max Torque', [sAssist.capped, sAssist.output], [true, 1]);
     const tCap = P.effortOutput(25, 60, { ...lv[1], assist: 100, maxTorquePct: 50 }, 30, true);
     near('Max Torque 50 % caps TRAIL v2 x2 (0.66 -> 0.5)', tCap.output, 0.5, 1e-12);
 
     // Start target: S F_full 24 control kg; Start 100 halves it; 0 off; 0.65 P x Max Torque at full.
-    near('S start at half F_full = 0.65 x 50 %', P.startTarget(P.ctrlKgToKg(12), lv[2]), 0.65 * 0.5, 1e-9);
-    near('S start at 25 kg = full (0.65 P)', P.startTarget(25, lv[2]), 0.65, 1e-12);
-    near('S start 100 at F_full/2 = full', P.startTarget(P.ctrlKgToKg(12), { ...lv[2], start: 100 }), 0.65, 1e-9);
-    near('ECO start full = 0.65 x Max Torque 80 %', P.startTarget(26, lv[0]), 0.65 * 0.8, 1e-9);
+    near('S start at half F_full = 0.65 x 50 %', P.startTarget(P.ctrlKgToKg(12), lv[2]), (2 / 3) * 0.5, 1e-9);
+    near('S start at 25 kg = full (0.65 P)', P.startTarget(25, lv[2]), 2 / 3, 1e-12);
+    near('S start 100 at F_full/2 = full', P.startTarget(P.ctrlKgToKg(12), { ...lv[2], start: 100 }), 2 / 3, 1e-9);
+    near('ECO start full = 0.65 x Max Torque 80 %', P.startTarget(26, lv[0]), (2 / 3) * 0.8, 1e-9);
     eq('Start 0 = off', P.startTarget(30, { ...lv[2], start: 0 }), 0);
     near('F_full effective S start 100 in physical kg', P.startFullForceKg({ ...lv[2], start: 100 }), P.ctrlKgToKg(12), 1e-9);
     eq('fade: 1 to 25 rpm, 0.5 at 37.5, 0 from 50', [P.startFade(0), P.startFade(25), P.startFade(37.5), P.startFade(50), P.startFade(80)], [1, 1, 0.5, 0, 0]);
@@ -152,8 +152,8 @@ const throwsMsg = (name, fn, part) => {
     eq('no cut at 30 rpm or from 600 CLU', [P.pressureMinimumIq(30, r, 0), P.pressureMinimumIq(60, r, 10)], [28, 42]);
     near('ride output at 10 kg ECO: map + minimum', P.rideOutput(10, 60, lv[0], r, true), P.holdOutput(P.effortOutput(10, 60, lv[0], r.riderStrengthX10kg / 10, true).output * 700, 60, r, 10) / 700, 1e-9);
     check('ride output never above Max Torque', P.rideOutput(40, 60, { ...lv[4], assist: 100, maxTorquePct: 40 }, r, true) === 0.4);
-    near('Asysta multiplier stops at 800 % (S+ / BOOST)', P.assistMultiplier({ ...lv[4], assist: 100 }), 800 / 525, 1e-9);
-    near('effort output uses the capped multiplier', P.effortOutput(12, 60, { ...lv[4], assist: 100 }, 30, true).assisted, P.effortOutput(12, 60, lv[4], 30, true).base * 800 / 525, 1e-9);
+    near('Asysta multiplier stops at 800 % (S+ / BOOST)', P.assistMultiplier({ ...lv[4], assist: 100 }), 800 / 500, 1e-9);
+    near('effort output uses the capped multiplier', P.effortOutput(12, 60, { ...lv[4], assist: 100 }, 30, true).assisted, P.effortOutput(12, 60, lv[4], 30, true).base * 800 / 500, 1e-9);
     P.setAssistCap(false);
     eq('old firmware: multiplier x2', P.assistMultiplier({ ...lv[4], assist: 100 }), 2);
     P.setAssistCap(true);
