@@ -45,6 +45,19 @@ function build(version) {
     return d;
 }
 
+// v9 without the G53 chain (byte 34 bit 7): its fields are not available, never zero; the rest still decodes
+{
+    const d = build(9); d[34] |= 0x80; put16(d, 75, crc16(d, 75));
+    const r = BafangCanControllerParser.rideDiagnostics({ data: d });
+    check(!r.parseError, `v9 without G53 decodes (${r.error})`);
+    for (const k of ['peak_d7ec_rider', 'd7ec_rider', 'd7ec_envelope', 'd7ec_accel', 'e1e8_output', 'boundary_ax',
+        'rider_input_native', 'm2aa', 'bde8_q50', 'e1e8_state']) eq(r[k], null, `v9 without G53: ${k}`);
+    eq(r.battery_limiting, true, 'v9 without G53: byte 34 bit0');
+    eq(r.battery_trip_latched, true, 'v9 without G53: byte 34 bit1');
+    eq(r.g1_q12, 2595, 'v9 without G53: g1');
+    eq(BafangCanControllerParser.rideDiagnostics({ data: build(9) }).m2aa, 3399, 'v9 with G53: m2aa');
+}
+
 // v9
 {
     const r = BafangCanControllerParser.rideDiagnostics({ data: build(9) });
