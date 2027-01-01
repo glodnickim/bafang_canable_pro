@@ -132,10 +132,12 @@ async function main() {
     assert.doesNotMatch(source, /[A-Za-z\u00c0-\u017f]\?+[A-Za-z\u00c0-\u017f]/u, 'corrupted Polish word');
     assert.ok(!interrupted.state.sent.some(f => f.at > advice.at && f.id === '85FF3005' && f.data === '00'), 'no #00 after error');
     oneHmiAdvice(interrupted, 'refused');
-    const silentHmi = rig({ mode: 'HMI' });
-    silentHmi.state.readyDelay = 1e9;
-    assert.equal((await silentHmi.run()).result, false);
-    oneHmiAdvice(silentHmi, 'never ready');
+    for (const mode of ['HMI', 'DPC18', 'DPE160']) {
+        const silentHmi = rig({ mode });
+        silentHmi.state.readyDelay = 1e9;
+        assert.equal((await silentHmi.run()).result, false);
+        oneHmiAdvice(silentHmi, `${mode} never ready`);
+    }
     const clean = rig();
     assert.equal((await clean.run()).result, true, 'the model device accepts a motor update');
     const cleanHmi = rig({ mode: 'HMI' });

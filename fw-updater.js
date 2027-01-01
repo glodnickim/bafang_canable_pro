@@ -1526,9 +1526,9 @@ class FwUpdater {
                     succeeded = true;
                     break;
                 } catch (error) {
-                    failureReason = mode === 'HMI' ? this.tellHmiFailure(error) : `${error?.message || error}`;
-                    if (mode !== 'HMI') this.logMessage(error, 'ERROR');
-                    if (mode === 'HMI' || attemptState.timedOut || attempt >= this.maxUpdateAttempts) break;
+                    failureReason = this.strictChunkEcho ? this.tellHmiFailure(error) : `${error?.message || error}`;
+                    if (!this.strictChunkEcho) this.logMessage(error, 'ERROR');
+                    if (this.strictChunkEcho || attemptState.timedOut || attempt >= this.maxUpdateAttempts) break;
                     // Let the device drop out of update mode before starting over.
                     this.end = true;   // stop the progress emitter and the frame handler
                     await delay(5000);
