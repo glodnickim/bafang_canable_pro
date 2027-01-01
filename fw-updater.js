@@ -15,6 +15,7 @@ const HMI_RESTART_WAIT_MS = 15000;
 // repeats 0x3202 every 100 ms and a sent frame is normally confirmed within a few ms.
 const NODE_LOST_MS = 500;
 const HMI_ENTRY_RELEASE_MS = 3000;
+const HMI_ENTRY_QUIET_MS = 120; // no echo this long: the bike has no power
 const HOLD_TAIL_MS = 1000;
 const LOOP_STALL_MS = 1000; // a pass this late means the program was paused: only #01 after it
 const RELEASE_WAIT_MS = 120000;
@@ -128,7 +129,6 @@ class FwUpdater {
         this.addressedBootEntry = false;
         this.controllerLastSeenAt = null;
         this.hmiEntryLossFrames = null;
-        this.hmiEntryExtraTime = 0;
         this.entryPending = [];
         this.entryLastEcho = null;
         this.entryStartedAt = null;
@@ -629,6 +629,22 @@ class FwUpdater {
             }
         }while(gen === this._attemptGen && !this.end);
     }
+    // The entry phase is letting a restarting motor go (#01). The display is not asked to start meanwhile.
+    hmiEntryQuiet(now = Date.now()) {
+        return this.entryPending.length > 0 && now - this.entryPending[0].at >= HMI_ENTRY_QUIET_MS;
+    }
+    hmiEntryReleasing() {
+        return this.hmiEntryQuiet() || this.entryReleaseRemaining > 0 || this.entryPending.some(p => p.release);
+    }
+    // No data for the display before the last #01 has left the adapter.
+    async finishHmiEntry(gen) {
+        await boundedWait(this.hostReadyLoop, MOTOR_ENTRY_DRAIN_TIMEOUT_MS);
+        const since = Date.now();
+        while (gen === this._attemptGen && this.entryPending.some(p => p.release)) {
+            if (Date.now() - since >= NODE_LOST_MS) throw 'Brak potwierdzeń CAN przed startem wgrywania. / No CAN confirmations before the transfer.';
+            await delay(20);
+        }
+    }
     async announceHostReady(gen) {
         this.logMessage('Step 1: Announcing host readiness...', 'INFO');
         let armed = true;
@@ -637,7 +653,7 @@ class FwUpdater {
             if (gen !== this._attemptGen) return;
             const now = Date.now();
             if (this.strictChunkEcho) {
-                const quiet = this.entryPending.length && now - this.entryPending[0].at >= 120;
+                const quiet = this.hmiEntryQuiet(now);
                 const dt = now - this.entryClockAt;
                 this.entryClockAt = now;
                 if (quiet) {
@@ -662,10 +678,9 @@ class FwUpdater {
                     this.entryReleaseRemaining = HMI_ENTRY_RELEASE_MS;
                     armed = false;
                 }
-                // At most three unconfirmed #00 and one #01 can be queued in the adapter.
+                // Without power only the #00 sent before HMI_ENTRY_QUIET_MS and one #01 wait in the adapter.
                 const release = quiet || this.entryReleaseRemaining > 0;
-                const canSend = release ? !this.entryPending.some(p => p.release) : this.entryPending.length < 3;
-                if (canSend) {
+                if (!release || !this.entryPending.some(p => p.release)) {
                     const entry = { at: now, release };
                     this.entryPending.push(entry);
                     const ok = await this.sendRawFrameWithRetry('5FF3005', release ? '01' : '00', 0, false, gen);
@@ -753,8 +768,7 @@ class FwUpdater {
         this.first3bytes = [this.firmwareBuffer[0].toString(16).padStart(2, '0'),this.firmwareBuffer[1].toString(16).padStart(2, '0'),this.deviceId.toString().padStart(2,'0'),this.firmwareBuffer[3].toString(16).padStart(2, '0')]
         do{
             if (gen !== this._attemptGen || this.bootEntryTimedOut || this.end) return;
-            // Do not fill the adapter with negotiation requests while CAN has no ACK.
-            if (!this.strictChunkEcho || this.entryPending.length < 3)
+            if (!this.strictChunkEcho || !this.hmiEntryReleasing())
                 await this.sendRawFrameWithRetry(this.readyIdSent,this.first3bytes.join(''), 3, false, gen);
             if (gen !== this._attemptGen) return;
             await delay(60);
@@ -764,8 +778,8 @@ class FwUpdater {
             //     this.setupForOldMotor();
             // }
             if (this.strictChunkEcho && this.entryUnpoweredSince !== null && Date.now() - this.entryUnpoweredSince >= 120000)
-                throw 'Brak potwierdzeń CAN przez 2 minuty. Odłącz CANable od USB, sprawdź zasilanie i połączenie roweru. / No CAN confirmations for 2 minutes. Unplug CANable from USB and check bike power and wiring.';
-            if (this.addressedBootEntry ? Date.now() > this.readyDeadline : Date.now() - this.startTime > this.timeout + this.hmiEntryExtraTime + (this.strictChunkEcho ? this.entryPausedMs : 0)) {
+                throw 'Brak potwierdzeń CAN przez 2 minuty. / No CAN confirmations for 2 minutes.';
+            if (this.addressedBootEntry ? Date.now() > this.readyDeadline : Date.now() - this.startTime > this.timeout + (this.strictChunkEcho ? this.entryPausedMs : 0)) {
                 // Reworded deliberately: the pre-flight only checks the USB adapter, so a
                 // powered-down bike still reaches this point. Say what to look at.
                 throw 'Step 2: the controller never announced it was ready. Is the bike switched on and the CAN harness connected?'
@@ -1360,6 +1374,7 @@ class FwUpdater {
                     MOTOR_ENTRY_SEND_TIMEOUT_MS - (Date.now() - this.lastBootEntrySentAt);
                 if (remaining > 0) await delay(remaining);
             }
+            if (this.strictChunkEcho) await this.finishHmiEntry(gen);
             this.logHmiChunkNote();
             await delay(20);
             if(this.readyIdSent.includes('4000')){

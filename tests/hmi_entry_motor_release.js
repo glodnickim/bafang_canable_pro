@@ -58,5 +58,34 @@ async function run(outages, { motor = true, end = 14000 } = {}) {
     updater.logMessage = () => {}; updater.sendRawFrameWithRetry = async () => true;
     await assert.rejects(updater.checkForControllerReady(updater._attemptGen), /2 minuty.*2 minutes/);
     assert.ok(t >= 120000 && t < 150000);
-    console.log('HMI entry: power losses, bounded queue, restart window, 2-minute limit and silent motor passed');
+    // The display is not asked to start while #01 is out, and gets no data before the last #01 has left.
+    function make() {
+        let now = 0, tick = () => {}; const b = new EventEmitter(); b.isConnected = () => true;
+        const c = { module: { exports: {} }, Buffer, process, console, setTimeout, clearTimeout,
+            performance: { now: () => now }, Date: class extends Date { static now() { return now; } },
+            require: name => name === './utils' ? { delay: async ms => { now += ms; tick(now); } } : require(name) };
+        vm.runInNewContext(fs.readFileSync(require.resolve('../fw-updater'), 'utf8'), c);
+        const x = new c.module.exports(b); x.setupForHMI(); x.setupCunbus(); x.startTime = 0;
+        x.firmwareBuffer = Buffer.alloc(4); x.logMessage = () => {};
+        return { x, b, now: () => now, onTick: f => { tick = f; } };
+    }
+    const a = make(), asked = [];
+    a.x.sendRawFrameWithRetry = async () => { asked.push(a.now()); return true; };
+    a.x.entryReleaseRemaining = 3000;
+    a.onTick(now => {
+        if (now >= 3000) a.x.entryReleaseRemaining = 0;
+        a.x.entryPending = now >= 3000 && now < 3300 ? [{ at: now, release: true }] : now >= 3300 && now < 3600 ? [{ at: 3000, release: false }] : [];
+        if (now >= 4200) a.x.controllerReady = true;
+    });
+    await a.x.checkForControllerReady(a.x._attemptGen);
+    assert.ok(asked.length > 0 && asked[0] >= 3600, `first display request at ${asked[0]} ms`);
+    const d = make();
+    d.x.entryStartedAt = 0; d.x.entryPending = [{ at: 0, release: true }]; d.x.hostReadyLoop = Promise.resolve();
+    d.onTick(now => { if (now === 200) d.b.emit('raw_frame_sent', { can_id: 0x85ff3005 }); });
+    await d.x.finishHmiEntry(d.x._attemptGen);
+    assert.equal(d.now(), 200, 'transfer waits for the #01 to leave');
+    const e = make(); e.x.entryPending = [{ at: 0, release: true }]; e.x.hostReadyLoop = Promise.resolve();
+    await assert.rejects(e.x.finishHmiEntry(e.x._attemptGen), /before the transfer/);
+    assert.match(fs.readFileSync(require.resolve('../fw-updater'), 'utf8'), /finishHmiEntry\(gen\);\s+this\.logHmiChunkNote/, 'the transfer starts behind the wait');
+    console.log('HMI entry: power losses, short queue, restart window, 2-minute limit and silent motor passed');
 })().catch(e => { console.error(e); process.exitCode = 1; });
