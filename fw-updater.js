@@ -25,6 +25,9 @@ const MOTOR_ENTRY_DRAIN_TIMEOUT_MS = 500;
 // Every other frame: USB normally takes it within milliseconds.
 const USB_WRITE_TIMEOUT_MS = 5000;
 const USB_WATCH_TICK_MS = 500; // one shared timer: a timer per chunk would slow the data phase
+// The only advice after a failed display update; every other HMI message gives just the cause.
+const HMI_RETRY_ADVICE = 'Najpierw odłącz CANable od USB, potem wyłącz i włącz rower, podłącz CANable i wgraj od nowa / First unplug CANable from USB, then power the bike off and on, reconnect CANable and retry the update.';
+const HMI_STUCK_WRITE_ERROR = 'The adapter did not finish sending a frame within 5 s, so the update was stopped.';
 const STUCK_WRITE_ERROR = 'The adapter did not finish sending a frame within 5 s, so the update was stopped. Unplug the CANable adapter from USB, plug it in again, then start the update again.';
 const monotonic = () => (typeof performance === 'object' ? performance : Date).now();
 const MOTOR_ENTRY_TIMEOUT_ERROR = 'The adapter did not confirm sending the motor bootloader request. Unplug the CANable adapter from USB, which discards anything it still holds, plug it in again, then retry. To enter manually, switch the bike off and on during step 1.';
@@ -76,6 +79,7 @@ class FwUpdater {
         this.lastBootEntrySentAt = null;
         this.bootEntryAborted = false;
         this.bootEntryTimedOut = false;
+        this.hmiFailureTold = null;  // cause and advice shown after a failed display update
         this.stuckError = null;       // set when a frame did not leave within USB_WRITE_TIMEOUT_MS
         this.imageAccepted = false;   // the device took the whole image; only the ending is left
         this.motorSpeed = null;
@@ -478,7 +482,7 @@ class FwUpdater {
         return true;
     }
     stuckWriteFailure() {
-        const error = new Error(STUCK_WRITE_ERROR);
+        const error = new Error(this.stuckText());
         error.stuckWrite = true;
         error.bootEntryTimeout = true; // handled like the boot entry timeout: no retry, same fence
         return error;
@@ -526,17 +530,17 @@ class FwUpdater {
     abortStuckWrite() {
         if (this.bootEntryTimedOut) return; // already stopped and fenced
         const attempt = this.attempt;
-        this.stuckError = STUCK_WRITE_ERROR;
-        this.transferError = STUCK_WRITE_ERROR; // ends the ACK waits
+        this.stuckError = this.stuckText();
+        this.transferError = this.stuckText(); // ends the ACK waits
         this.hmiWriteError = this.stuckWriteFailure();
         this.end = true;
         this.bootEntryAborted = true;
         this.bootEntryTimedOut = true;
         this.logMessage(this.imageAccepted
-            ? 'The adapter did not finish sending a frame within 5 s.' : STUCK_WRITE_ERROR, 'ERROR');
+            ? 'The adapter did not finish sending a frame within 5 s.' : this.stuckText(), 'ERROR');
         if (!attempt) return;
         attempt.timedOut = true;
-        attempt.stopReason = STUCK_WRITE_ERROR;
+        attempt.stopReason = this.stuckText();
         attempt.fence = this.fenceAdapter();
         attempt.signalTimeout();
     }
@@ -547,13 +551,22 @@ class FwUpdater {
         const gone = () => hung.delete(raw);
         raw.then(gone, gone);
     }
+    stuckText() { return this.strictChunkEcho ? HMI_STUCK_WRITE_ERROR : STUCK_WRITE_ERROR; }
+    // Cause and the one advice, logged once; returns the text for the result message.
+    tellHmiFailure(error) {
+        const text = `${error?.message || error} ${HMI_RETRY_ADVICE}`;
+        if (!this.hmiFailureTold) this.logMessage(text, 'ERROR');
+        return this.hmiFailureTold ||= text;
+    }
     async fenceAdapter() {
         let resetResult;
         try {
             await boundedWait(Promise.resolve().then(() => this.canbus.emergencyResetAdapter())
                 .then(result => { resetResult = result; }), 1500);
         } catch { /* report failure below */ }
-        this.logMessage(resetResult?.ok
+        if (this.strictChunkEcho) this.logMessage(resetResult?.ok
+            ? 'USB reset sent to the adapter.' : 'The adapter did not confirm the USB reset.', 'ERROR');
+        else this.logMessage(resetResult?.ok
             ? 'USB reset sent to the adapter. Unplug and re-plug it before the next attempt.'
             : 'Adapter reset failed - UNPLUG IT NOW', 'ERROR');
         // A reset adapter has dropped what it held.
@@ -782,7 +795,8 @@ class FwUpdater {
             if (this.addressedBootEntry ? Date.now() > this.readyDeadline : Date.now() - this.startTime > this.timeout + (this.strictChunkEcho ? this.entryPausedMs : 0)) {
                 // Reworded deliberately: the pre-flight only checks the USB adapter, so a
                 // powered-down bike still reaches this point. Say what to look at.
-                throw 'Step 2: the controller never announced it was ready. Is the bike switched on and the CAN harness connected?'
+                throw (this.strictChunkEcho ? 'Step 2: the display never announced it was ready.'
+                    : 'Step 2: the controller never announced it was ready. Is the bike switched on and the CAN harness connected?')
                     + (this.transferError ? ` Last device response: ${this.transferError}` : '');
             }
         }while(!this.controllerReady);
@@ -1398,7 +1412,7 @@ class FwUpdater {
         } catch (error) {
             attemptError = error;
             attemptFailed = true;
-            if (this.strictChunkEcho) this.logMessage('Najpierw odłącz CANable od USB, potem wyłącz i włącz rower, podłącz CANable i wgraj od nowa / First unplug CANable from USB, then power the bike off and on, reconnect CANable and retry the update.', 'ERROR');
+            if (this.strictChunkEcho) this.tellHmiFailure(error);
             if (attempt.timedOut && !error?.bootEntryTimeout) this.logMessage(`Secondary error after boot entry timeout: ${error?.message || error}`, 'ERROR');
         } finally {
             attempt.draining = true;
@@ -1512,8 +1526,8 @@ class FwUpdater {
                     succeeded = true;
                     break;
                 } catch (error) {
-                    failureReason = `${error?.message || error}`;
-                    this.logMessage(error, 'ERROR');
+                    failureReason = mode === 'HMI' ? this.tellHmiFailure(error) : `${error?.message || error}`;
+                    if (mode !== 'HMI') this.logMessage(error, 'ERROR');
                     if (mode === 'HMI' || attemptState.timedOut || attempt >= this.maxUpdateAttempts) break;
                     // Let the device drop out of update mode before starting over.
                     this.end = true;   // stop the progress emitter and the frame handler

@@ -82,6 +82,15 @@ function rig({ mode = 'CONTROLER', reset = true, throttle = 0 } = {}) {
 }
 
 const unplug = /Unplug the CANable adapter from USB, plug it in again, then start the update again/;
+const hmiAdvice = /Najpierw odłącz CANable od USB.*First unplug CANable from USB, then power the bike off and on/;
+// One advice after a failed display update, whatever failed and whether the USB reset worked.
+function oneHmiAdvice(r, name) {
+    const lines = [...r.state.logs.map(x => x.message), r.state.ws.at(-1)];
+    assert.match(r.state.ws.at(-1), hmiAdvice, `${name}: the result carries the advice`);
+    const other = lines.filter(x => /unplug|re-plug|switched on|restart the display|odłącz/i.test(x.replace(/Najpierw odłącz CANable.*retry the update\./g, '')));
+    assert.deepEqual(other, [], `${name}: no second advice`);
+    assert.ok(r.state.logs.filter(x => hmiAdvice.test(x.message)).length === 1, `${name}: told once`);
+}
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 async function stuck(name, mode, hang, readyDelay = 0) {
@@ -91,11 +100,12 @@ async function stuck(name, mode, hang, readyDelay = 0) {
     const { result } = await r.run();
     assert.ok(r.state.hung, `${name}: the frame was never sent`);
     assert.equal(result, false, `${name}: reported as failed`);
-    const told = r.state.logs.find(x => unplug.test(x.message));
+    const told = r.state.logs.find(x => (mode === 'HMI' ? hmiAdvice : unplug).test(x.message));
     assert.ok(told, `${name}: told to re-plug`);
     const waited = told.at - r.state.hung.at;
     assert.ok(waited >= 5000 && waited <= 5600, `${name}: after about 5 s, was ${waited}`);
-    assert.match(r.state.ws.at(-1), /^FW_UPDATE_END:FAILED:.*Unplug the CANable/, name);
+    assert.match(r.state.ws.at(-1), /^FW_UPDATE_END:FAILED:.*unplug (the )?CANable/i, name);
+    if (mode === 'HMI') oneHmiAdvice(r, name);
     assert.equal(r.state.resets, 1, `${name}: adapter reset`);
     assert.equal(r.state.closes, 1, `${name}: adapter closed`);
     assert.ok(!r.state.sent.some(f => f.at > told.at), `${name}: nothing sent after the timeout`);
@@ -121,6 +131,11 @@ async function main() {
     assert.ok(!interrupted.state.logs.some(x => /Restart the display before trying again/.test(x.message)), 'no stale display advice');
     assert.doesNotMatch(source, /[A-Za-z\u00c0-\u017f]\?+[A-Za-z\u00c0-\u017f]/u, 'corrupted Polish word');
     assert.ok(!interrupted.state.sent.some(f => f.at > advice.at && f.id === '85FF3005' && f.data === '00'), 'no #00 after error');
+    oneHmiAdvice(interrupted, 'refused');
+    const silentHmi = rig({ mode: 'HMI' });
+    silentHmi.state.readyDelay = 1e9;
+    assert.equal((await silentHmi.run()).result, false);
+    oneHmiAdvice(silentHmi, 'never ready');
     const clean = rig();
     assert.equal((await clean.run()).result, true, 'the model device accepts a motor update');
     const cleanHmi = rig({ mode: 'HMI' });
