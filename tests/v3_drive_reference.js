@@ -60,7 +60,7 @@ const rows = [
     const P = await import('../ui/js/evistdrive/v3-model-protocol.js');
     for (const [mode, assist, cadence, ratio, range, share, request] of rows) {
         const level = { ...P.factoryLevels()[0], mode, assist, maxTorquePct: 100 };
-        const actual = P.effortOutput(P.ctrlKgToKg(21), cadence, level, 60);
+        const actual = P.effortOutput(P.ctrlKgToKg(21 + P.legWeightCtrl(cadence)), cadence, level, 60);
         const close = (x, y, tolerance, label) => { if (Math.abs(x - y) > tolerance) throw new Error(`${label}: ${x} vs ${y} for ${mode}/${assist}/${cadence}`); };
         close(P.effectiveValues(level).ratioPct, ratio / 65536, 0.01, 'ratio');
         close(P.effortFull(level), range / 4096, 0.0003, 'range');

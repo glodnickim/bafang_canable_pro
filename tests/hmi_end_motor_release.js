@@ -23,7 +23,7 @@ class Bootloader {
 }
 
 // motor: 'evd' always sends; 'factory' is silent while it hears #00; 'none'; 'dead' stopped before this phase.
-async function scenario({ offAt = null, offMs = 2500, resetOnly = false, motor = 'evd', gap = null, echoStall = null, holdMs = 34000, throwAt = null, unplugAt = null, never = false, pause = null }) {
+async function scenario({ offAt = null, offMs = 2500, resetOnly = false, motor = 'evd', gap = null, echoStall = null, holdMs = 34000, throwAt = null, unplugAt = null, never = false, pause = null, entryLost = false, returnedDuringTransfer = false }) {
     let now = 100000;
     const start = now;
     let connected = true;
@@ -81,6 +81,10 @@ async function scenario({ offAt = null, offMs = 2500, resetOnly = false, motor =
     updater.logMessage = message => messages.push(message);
     if (motor === 'evd' || motor === 'dead') receive(0x82F83202, 1); // a factory motor: no frame at all in this session
     if (motor === 'factory' || motor === 'dead') now += 5000; // silent since the update started
+    if (entryLost) {
+        updater.hmiEntryLossFrames = updater.controllerFrames;
+        if (returnedDuringTransfer) receive(0x82F83202, 1);
+    }
     const began = now;
     try { await updater.announceFirmwareUpgradeEnd(); } finally { updater.cleanup(); }
     const said = text => messages.some(m => m.includes(text));
@@ -125,6 +129,10 @@ async function main() {
     for (const lost of [await scenario({ throwAt: 9000 }), await scenario({ unplugAt: 9000 })])
         assert.ok(lost.said('The display accepted the firmware, but the connection'), 'a lost adapter does not turn an accepted image into a failure');
 
+    const entryLost = await scenario({ motor: 'dead', entryLost: true });
+    assert.ok(entryLost.wire.every(x => x.data === '01'), 'entry loss persists through transfer and end');
+    const returned = await scenario({ motor: 'dead', entryLost: true, returnedDuringTransfer: true });
+    assert.ok(returned.wire.some(x => x.data === '00'), 'motor return during transfer clears entry loss');
     const normal = await scenario({});
     assert.ok(!normal.said('lost power'));
     assert.ok(normal.wire.slice(1).filter(x => x.at < 34000).every(x => x.data === '00'), 'undisturbed update keeps the captured sequence');

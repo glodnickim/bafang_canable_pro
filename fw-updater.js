@@ -14,6 +14,7 @@ const HMI_RESTART_WAIT_MS = 15000;
 // End of a display update. The bootloader decides within 1550 ms of a start; the motor
 // repeats 0x3202 every 100 ms and a sent frame is normally confirmed within a few ms.
 const NODE_LOST_MS = 500;
+const HMI_ENTRY_RELEASE_MS = 3000;
 const HOLD_TAIL_MS = 1000;
 const LOOP_STALL_MS = 1000; // a pass this late means the program was paused: only #01 after it
 const RELEASE_WAIT_MS = 120000;
@@ -126,6 +127,15 @@ class FwUpdater {
         this.hmiFrames = 0;              // frames from the display (node 3)
         this.addressedBootEntry = false;
         this.controllerLastSeenAt = null;
+        this.hmiEntryLossFrames = null;
+        this.hmiEntryExtraTime = 0;
+        this.entryPending = [];
+        this.entryLastEcho = null;
+        this.entryStartedAt = null;
+        this.entryUnpoweredSince = null;
+        this.entryPausedMs = 0;
+        this.entryClockAt = null;
+        this.entryReleaseRemaining = 0;
         this.holdSentAt = null;          // oldest end-phase frame nobody has confirmed yet
         this.holdBusLost = false;        // nobody confirmed for NODE_LOST_MS: the bike lost power
         this.holdBusBackAt = null;
@@ -243,6 +253,12 @@ class FwUpdater {
         this.onRawFrameSent = (frame) => {
             this.recordFrameTrace('TX-ECHO', frame);
             const id = (frame.can_id >>> 0).toString(16).toUpperCase();
+            if (this.entryStartedAt !== null && id === `${this.leadingIdNum}5FF3005`) {
+                if (this.entryPending.length) {
+                    this.entryPending.shift();
+                    this.entryLastEcho = Date.now();
+                }
+            }
             if (id.startsWith(`${this.leadingIdNum}51${this.chunkNPrefix}`)) this.echoCount++;
             const pending = this.chunkEchoPending;
             if (pending && id === pending.id) pending.confirmed = true;
@@ -615,15 +631,52 @@ class FwUpdater {
     }
     async announceHostReady(gen) {
         this.logMessage('Step 1: Announcing host readiness...', 'INFO');
-        do{
+        let armed = true;
+        if (this.strictChunkEcho) this.entryStartedAt = this.entryClockAt = Date.now();
+        do {
             if (gen !== this._attemptGen) return;
-            await this.sendRawFrameWithRetry("5FF3005","00",0, false, gen);
+            const now = Date.now();
+            if (this.strictChunkEcho) {
+                const quiet = this.entryPending.length && now - this.entryPending[0].at >= 120;
+                const dt = now - this.entryClockAt;
+                this.entryClockAt = now;
+                if (quiet) {
+                    if (this.entryUnpoweredSince === null) this.entryUnpoweredSince = now;
+                    this.entryPausedMs += dt;
+                    this.entryReleaseRemaining = HMI_ENTRY_RELEASE_MS;
+                } else {
+                    this.entryUnpoweredSince = null;
+                    if (this.entryReleaseRemaining > 0) {
+                        this.entryPausedMs += Math.min(dt, this.entryReleaseRemaining);
+                        this.entryReleaseRemaining = Math.max(0, this.entryReleaseRemaining - dt);
+                    }
+                }
+                if (this.hmiEntryLossFrames !== null && this.controllerFrames !== this.hmiEntryLossFrames) {
+                    this.hmiEntryLossFrames = null;
+                    if (!quiet) this.entryReleaseRemaining = 0;
+                    armed = true;
+                }
+                if (armed && this.controllerFrames > 0 && this.controllerLastSeenAt !== null &&
+                    now - this.controllerLastSeenAt > NODE_LOST_MS) {
+                    this.hmiEntryLossFrames = this.controllerFrames;
+                    this.entryReleaseRemaining = HMI_ENTRY_RELEASE_MS;
+                    armed = false;
+                }
+                // At most three unconfirmed #00 and one #01 can be queued in the adapter.
+                const release = quiet || this.entryReleaseRemaining > 0;
+                const canSend = release ? !this.entryPending.some(p => p.release) : this.entryPending.length < 3;
+                if (canSend) {
+                    const entry = { at: now, release };
+                    this.entryPending.push(entry);
+                    const ok = await this.sendRawFrameWithRetry('5FF3005', release ? '01' : '00', 0, false, gen);
+                    if (!ok) { const i = this.entryPending.indexOf(entry); if (i >= 0) this.entryPending.splice(i, 1); }
+                }
+            } else {
+                await this.sendRawFrameWithRetry('5FF3005', '00', 0, false, gen);
+            }
             if (gen !== this._attemptGen) return;
             await delay(60);
-            if (gen !== this._attemptGen) return;
-            // Also stop on a dead link, so this loop cannot keep writing frames into a
-            // handle that step 2 already gave up on.
-        }while(gen === this._attemptGen && !this.controllerReady && !this.end && !this.bootEntryTimedOut && this.canbus.isConnected());
+        } while (gen === this._attemptGen && !this.controllerReady && !this.end && !this.bootEntryTimedOut && this.canbus.isConnected());
     }
     async requestControllerBootEntry(attempt, gen) {
         if (!this.addressedBootEntry) return;
@@ -700,7 +753,9 @@ class FwUpdater {
         this.first3bytes = [this.firmwareBuffer[0].toString(16).padStart(2, '0'),this.firmwareBuffer[1].toString(16).padStart(2, '0'),this.deviceId.toString().padStart(2,'0'),this.firmwareBuffer[3].toString(16).padStart(2, '0')]
         do{
             if (gen !== this._attemptGen || this.bootEntryTimedOut || this.end) return;
-            await this.sendRawFrameWithRetry(this.readyIdSent,this.first3bytes.join(''), 3, false, gen);
+            // Do not fill the adapter with negotiation requests while CAN has no ACK.
+            if (!this.strictChunkEcho || this.entryPending.length < 3)
+                await this.sendRawFrameWithRetry(this.readyIdSent,this.first3bytes.join(''), 3, false, gen);
             if (gen !== this._attemptGen) return;
             await delay(60);
             if (gen !== this._attemptGen) return;
@@ -708,7 +763,9 @@ class FwUpdater {
             //     this.logMessage('Not responding for this method, trying the old way....', 'INFO');
             //     this.setupForOldMotor();
             // }
-            if (this.addressedBootEntry ? Date.now() > this.readyDeadline : Date.now() - this.startTime > this.timeout) {
+            if (this.strictChunkEcho && this.entryUnpoweredSince !== null && Date.now() - this.entryUnpoweredSince >= 120000)
+                throw 'Brak potwierdzeń CAN przez 2 minuty. Odłącz CANable od USB, sprawdź zasilanie i połączenie roweru. / No CAN confirmations for 2 minutes. Unplug CANable from USB and check bike power and wiring.';
+            if (this.addressedBootEntry ? Date.now() > this.readyDeadline : Date.now() - this.startTime > this.timeout + this.hmiEntryExtraTime + (this.strictChunkEcho ? this.entryPausedMs : 0)) {
                 // Reworded deliberately: the pre-flight only checks the USB adapter, so a
                 // powered-down bike still reaches this point. Say what to look at.
                 throw 'Step 2: the controller never announced it was ready. Is the bike switched on and the CAN harness connected?'
@@ -1150,7 +1207,9 @@ class FwUpdater {
         // and a factory motor may not have sent a single frame since this session began.
         const end = until + HOLD_TAIL_MS;
         let write = null;
-        let lost = null; // what was seen when the power or the motor went away
+        let lost = this.hmiEntryLossFrames !== null && this.controllerFrames === this.hmiEntryLossFrames
+            ? { motorFrames: this.controllerFrames, hmiFrames: this.hmiFrames, giveUpAt: now() + RELEASE_WAIT_MS, told: false }
+            : null; // preserve an entry loss only until another motor frame arrives
         let pass = now();
         for (;;) {
             // A paused page or computer may have let a restarting motor hear #00 and nothing after
@@ -1324,11 +1383,14 @@ class FwUpdater {
         } catch (error) {
             attemptError = error;
             attemptFailed = true;
+            if (this.strictChunkEcho) this.logMessage('Najpierw odłącz CANable od USB, potem wyłącz i włącz rower, podłącz CANable i wgraj od nowa / First unplug CANable from USB, then power the bike off and on, reconnect CANable and retry the update.', 'ERROR');
             if (attempt.timedOut && !error?.bootEntryTimeout) this.logMessage(`Secondary error after boot entry timeout: ${error?.message || error}`, 'ERROR');
         } finally {
             attempt.draining = true;
             if (this._attemptGen === gen) this._attemptGen++;
             this.end = true;
+            // Stop the adapter too: USB may already have accepted frames awaiting CAN ACK.
+            if (attemptFailed && this.strictChunkEcho && !attempt.fence) attempt.fence = this.fenceAdapter();
             if (attempt.fence) await attempt.fence;
             // Bound every drain even if the entry timeout happens while draining.
             try { await boundedWait(this.hostReadyLoop, MOTOR_ENTRY_DRAIN_TIMEOUT_MS); } catch { /* already reported */ }
@@ -1437,7 +1499,7 @@ class FwUpdater {
                 } catch (error) {
                     failureReason = `${error?.message || error}`;
                     this.logMessage(error, 'ERROR');
-                    if (attemptState.timedOut || attempt >= this.maxUpdateAttempts) break;
+                    if (mode === 'HMI' || attemptState.timedOut || attempt >= this.maxUpdateAttempts) break;
                     // Let the device drop out of update mode before starting over.
                     this.end = true;   // stop the progress emitter and the frame handler
                     await delay(5000);
@@ -1455,7 +1517,7 @@ class FwUpdater {
             }
             if (!succeeded) {
                 this.logMessage(`Firmware update failed after ${attemptsRun} attempt(s).`, 'ERROR');
-                this.logMessage('Restart the display before trying again - it stays in this state '
+                if (!this.strictChunkEcho) this.logMessage('Restart the display before trying again - it stays in this state '
                     + 'until it is restarted.', 'ERROR');
             }
             ok = succeeded;

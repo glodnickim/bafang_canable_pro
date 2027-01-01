@@ -25,9 +25,9 @@ const throwsMsg = (name, fn, part) => {
     near('new range 100 halves BOOST', P.effortFull({ ...boost, range: 100 }), 1500 / 4096);
     near('factory preview SPORT+ full effort 1.0', P.effortFull(P.factoryLevels()[3]), 1);
     const rider = P.factoryRider();
-    eq('editable rider has only current settings', rider, { riderStrengthX10kg: 600, iqMinLow: 28, iqMinHigh: 42 });
+    eq('editable rider has only current settings', rider, { riderStrengthX10kg: 600, iqMinLow: 14, iqMinHigh: 21 });
     const w = P.encodeRiderWrite(rider);
-    eq('current rider wire bytes and required capabilities', [...w.slice(10, 14), ...w.slice(16, 24)], [0, 0x38, 0x0c, 0, 0x58, 2, 28, 0, 42, 0, 7, 20]);
+    eq('current rider wire bytes and required capabilities', [...w.slice(10, 14), ...w.slice(16, 24)], [0, 0x38, 0x0c, 0, 0x58, 2, 14, 0, 21, 0, 7, 20]);
     eq('current rider roundtrip', P.decodeRiderObject(w).rider, rider);
     for (let flags = 0; flags < 64; flags++) for (const hold of [5, 20, 40]) {
         const bytes = w.slice(); bytes[22] = flags; bytes[23] = hold; seal(bytes);
@@ -67,7 +67,7 @@ const throwsMsg = (name, fn, part) => {
     }
 
     // An accepted write whose readback has other values is reported, for each editable field.
-    for (const other of [{ riderStrengthX10kg: 590 }, { iqMinLow: 27 }, { iqMinHigh: 43 }]) {
+    for (const other of [{ riderStrengthX10kg: 590 }, { iqMinLow: 13 }, { iqMinHigh: 43 }]) {
         const c = P.createModelClient({ caps: async () => capsWith(modelCaps | P.RIDER_REQUIRED_CAPS), write: async () => ({ ok: true }), read: async () => P.encodeRiderWrite({ ...rider, ...other }) });
         await c.discover(); const result = await c.writeRider(rider);
         check(`readback mismatch reported ${JSON.stringify(other)}`, result.ok === false && /różni/.test(result.text));
@@ -122,14 +122,19 @@ const throwsMsg = (name, fn, part) => {
     eq('v2 u(1) and above = 1', [P.effortCurve(1, true), P.effortCurve(1.5, true)], [1, 1]);
     const tMax60 = P.tMaxKg(60, 30);
     const fullKgBoost = P.fullEffortKg(60, lv[4], 30);
-    near('BOOST knee x = 0.5', P.effortOutput(P.ctrlKgToKg(0.5 * P.effortFull(lv[4]) * tMax60),60,lv[4],30).x,0.5);
+    near('BOOST knee x = 0.5', P.effortOutput(P.ctrlKgToKg(0.5 * P.effortFull(lv[4]) * tMax60 + P.legWeightCtrl(60)),60,lv[4],30).x,0.5);
     near('BOOST full output is P', P.effortOutput(fullKgBoost,60,lv[4],30).output,1);
-    const ecoFull = P.effortOutput(P.ctrlKgToKg(tMax60), 60, lv[0], 30, true);
+    const ecoFull = P.effortOutput(P.ctrlKgToKg(tMax60 + P.legWeightCtrl(60)), 60, lv[0], 30, true);
     near('ECO v2 full effort = s 0.15 (Max Torque 80 % does not cap)', ecoFull.output, 614 / 4096, 1e-9);
     const sAssist = P.effortOutput(25, 60, { ...lv[3], assist: 100, maxTorquePct: 100 }, 30, true);
     eq('S+ v2 assist 100 at full effort capped at Max Torque', [sAssist.capped, sAssist.output], [true, 1]);
     const tCap = P.effortOutput(25, 60, { ...lv[1], assist: 100, maxTorquePct: 50 }, 30, true);
     near('Max Torque 50 % caps TRAIL v2 x2 (0.66 -> 0.5)', tCap.output, 0.5, 1e-12);
+
+    // C assist_v3.c: leg = 120 + 9 * max(0, 70 - cadence), in CLU.
+    eq('leg offset C vectors at 0/30/70/100 rpm', [0,30,70,100].map(P.legWeightCtrl), [7.5,4.8,1.2,1.2]);
+    near('C push 2100 - 480 = 1620 CLU at 30 rpm', P.effortOutput(P.ctrlKgToKg(21), 30, lv[0], 60).x, 16.2 / P.tMaxKg(30, 60));
+    eq('leg alone yields zero map', P.effortOutput(P.ctrlKgToKg(4.8), 30, lv[0], 60).output, 0);
 
     // Start target: S F_full 24 control kg; Start 100 halves it; 0 off; 0.65 P x Max Torque at full.
     near('S start at half F_full = 0.65 x 50 %', P.startTarget(P.ctrlKgToKg(12), lv[2]), (2 / 3) * 0.5, 1e-9);
@@ -141,15 +146,16 @@ const throwsMsg = (name, fn, part) => {
     eq('fade: 1 to 25 rpm, 0.5 at 37.5, 0 from 50', [P.startFade(0), P.startFade(25), P.startFade(37.5), P.startFade(50), P.startFade(80)], [1, 1, 0.5, 0, 0]);
 
     // Hold model minimum (replaces C1): firmware integer interpolation 28 -> 42 between 30 and 60 rpm.
-    const r = P.factoryRider();
+    const r = { ...P.factoryRider(), iqMinLow: 28, iqMinHigh: 42 };
     eq('Iq_min at 0 / 30 / 45 / 60 / 90 rpm', [0, 30, 45, 60, 90].map((c) => P.holdMinimumIq(c, r)), [28, 28, 35, 42, 42]);
     eq('Iq_min at 44 rpm truncates like the firmware', P.holdMinimumIq(44, r), 34);
     // Soft minimum (firmware assist_v3_softmin.h): min + request / 2 below 2 x min.
     eq('hold output: soft minimum', [P.holdOutput(10, 60, r), P.holdOutput(80, 60, r), P.holdOutput(90, 60, r)], [47, 82, 90]);
     near('light press lowers the minimum to 2/3 at 60 rpm', P.pressureMinimumIq(60, r, 0), 28, 1e-9);
-    near('half of 600 CLU at 60 rpm', P.pressureMinimumIq(60, r, P.ctrlKgToKg(3)), 35, 1e-9);
+    near('half of 1500 CLU at 60 rpm', P.pressureMinimumIq(60, r, P.ctrlKgToKg(7.5)), 35, 1e-9);
     near('blend: 45 rpm takes half of the cut', P.pressureMinimumIq(45, r, 0), 35 - 35 / 6, 1e-9);
-    eq('no cut at 30 rpm or from 600 CLU', [P.pressureMinimumIq(30, r, 0), P.pressureMinimumIq(60, r, 10)], [28, 42]);
+    near('no cut at 30 rpm', P.pressureMinimumIq(30, r, 0), 28);
+    near('no cut at 1500 CLU', P.pressureMinimumIq(60, r, P.ctrlKgToKg(15)), 42);
     near('ride output at 10 kg ECO: map + minimum', P.rideOutput(10, 60, lv[0], r, true), P.holdOutput(P.effortOutput(10, 60, lv[0], r.riderStrengthX10kg / 10, true).output * 700, 60, r, 10) / 700, 1e-9);
     check('ride output never above Max Torque', P.rideOutput(40, 60, { ...lv[4], assist: 100, maxTorquePct: 40 }, r, true) === 0.4);
     near('Asysta multiplier stops at 800 % (S+ / BOOST)', P.assistMultiplier({ ...lv[4], assist: 100 }), 800 / 500, 1e-9);

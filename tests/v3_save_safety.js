@@ -155,7 +155,7 @@ function check(name, ok) { console.log(`  ${ok ? 'PASS' : 'FAIL'} ${name}`); if 
   writeBoost:async(v)=>{call('writeBoost'); stored={...v}; reads=0; return {ok:true,saved:storedAfter===0};},
  });
  const start=async()=>{ cutAt=-1; back(); storedAfter=0; reads=0; await panel.readModelFromBike(); m.saveResult=null; logs.length=0; trace=[]; actions.markUnsavedInRam(); };
- const edit=()=>{ m.levels[0].carry = m.levels[0].carry===50?51:50; m.rider.iqMinLow = m.rider.iqMinLow===30?31:30; m.boost.strength = m.boost.strength===25?26:25; return {carry:m.levels[0].carry, iq:m.rider.iqMinLow, strength:m.boost.strength}; };
+ const edit=()=>{ m.levels[0].carry = m.levels[0].carry===50?51:50; m.rider.iqMinLow = m.rider.iqMinLow===18?19:18; m.boost.strength = m.boost.strength===25?26:25; return {carry:m.levels[0].carry, iq:m.rider.iqMinLow, strength:m.boost.strength}; };
  const kept=(e)=>m.levels[0].carry===e.carry && m.rider.iqMinLow===e.iq && m.boost.strength===e.strength;
 
  await start(); let e=edit(); drop(); back();

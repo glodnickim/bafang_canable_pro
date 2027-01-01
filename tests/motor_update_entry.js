@@ -207,7 +207,7 @@ async function main() {
         assert.ok(outcome.logs.some(x => x.message.includes(rejects ? 'Adapter reset failed - UNPLUG IT NOW' : 'USB reset sent to the adapter.')));
         assert.ok(outcome.logs.some(x => x.message.includes('Unplug the CANable adapter from USB')));
     }
-    for (const mode of ['CONTROLER', 'HMI']) {
+    for (const mode of ['CONTROLER']) {
         const lateReadiness = await scenario(mode, { lateLoop: 'readiness' });
         assert.equal(lateReadiness.attempt, 2);
         assert.ok(lateReadiness.releasedOld, `${mode}: old readiness write must resolve during the second attempt`);

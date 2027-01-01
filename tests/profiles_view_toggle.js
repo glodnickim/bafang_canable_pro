@@ -379,7 +379,7 @@ mod.registerHooks({
         const M = panel._modelForTests;
         M.readOk = { levels: true, rider: true };
         const capsLs = { model: false, rider: true, caps: P.RIDER_REQUIRED_CAPS, riderHold: true, riderMapV2: true, persistState: 0 };
-        const base = { ...P.factoryRider(), iqMinLow: 20 };
+        const base = { ...P.factoryRider(), iqMinLow: 20, iqMinHigh: 42 };
         const calls = [];
         let readThrows = true;
         M.client = {
@@ -408,7 +408,7 @@ mod.registerHooks({
         const M = panel._modelForTests;
         M.readOk = { levels: true, rider: true };
         const capsAll = { model: true, modelWritable: true, rider: true, caps: P.RIDER_REQUIRED_CAPS, riderHold: true, riderMapV2: true, persistState: 0 };
-        const base = { ...P.factoryRider(), iqMinLow: 20 };
+        const base = { ...P.factoryRider(), iqMinLow: 20, iqMinHigh: 42 };
         const calls = [];
         let riderFails = true;
         let bikeLevels = P.factoryLevels();
@@ -446,7 +446,7 @@ mod.registerHooks({
         const M = panel._modelForTests;
         M.readOk = { levels: true, rider: true };
         const capsAll = { model: true, modelWritable: true, rider: true, caps: P.RIDER_REQUIRED_CAPS, riderHold: true, riderMapV2: true, persistState: 0 };
-        const base = { ...P.factoryRider(), iqMinLow: 20 };
+        const base = { ...P.factoryRider(), iqMinLow: 20, iqMinHigh: 42 };
         const oldLevels = P.factoryLevels();
         let bikeIgnoresWrites = true;
         let bikeLevels = P.cloneLevels(oldLevels);
@@ -485,7 +485,7 @@ mod.registerHooks({
     {
         const M = panel._modelForTests;
         M.readOk = { levels: true, rider: true };
-        const base = { ...P.factoryRider(), iqMinLow: 20 };
+        const base = { ...P.factoryRider(), iqMinLow: 20, iqMinHigh: 42 };
         const oldLevels = P.factoryLevels();
         const run = async (name, { riderReadThrows = false, persistState = 0 }) => {
             M.readOk = { levels: true, rider: true };

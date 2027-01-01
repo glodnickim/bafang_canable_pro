@@ -112,6 +112,15 @@ async function stuck(name, mode, hang, readyDelay = 0) {
 }
 
 async function main() {
+    const interrupted = rig({ mode: 'HMI' });
+    interrupted.state.refuse = true;
+    assert.equal((await interrupted.run()).result, false);
+    assert.equal(interrupted.state.resets, 1, 'failure fences queued adapter frames');
+    const advice = interrupted.state.logs.find(x => x.message.includes('Najpierw odłącz CANable od USB'));
+    assert.ok(advice, 'recovery advice is shown');
+    assert.ok(!interrupted.state.logs.some(x => /Restart the display before trying again/.test(x.message)), 'no stale display advice');
+    assert.doesNotMatch(source, /[A-Za-z\u00c0-\u017f]\?+[A-Za-z\u00c0-\u017f]/u, 'corrupted Polish word');
+    assert.ok(!interrupted.state.sent.some(f => f.at > advice.at && f.id === '85FF3005' && f.data === '00'), 'no #00 after error');
     const clean = rig();
     assert.equal((await clean.run()).result, true, 'the model device accepts a motor update');
     const cleanHmi = rig({ mode: 'HMI' });

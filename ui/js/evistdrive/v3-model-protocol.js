@@ -196,7 +196,7 @@ export const HOLD_RPM_HIGH = 60;
 export const HOLD_T_CAP_S = 4;
 
 export function factoryRider() {
-    return { riderStrengthX10kg: 600, iqMinLow: 28, iqMinHigh: 42 };
+    return { riderStrengthX10kg: 600, iqMinLow: 14, iqMinHigh: 21 };
 }
 
 export function validateRider(rider) {
@@ -326,9 +326,14 @@ export function effortCurve(x) {
 }
 export const effortKneeX = () => 0.5;
 
+// Firmware subtracts leg weight in the same CLU scale as rider_effort's peak envelope.
+export function legWeightCtrl(cadenceRpm) {
+    return (120 + 9 * Math.max(0, 70 - Math.max(0, cadenceRpm))) / 100;
+}
+
 /** Physical kg at which a level reaches full map output (x = 1) at a cadence. */
 export function fullEffortKg(cadenceRpm, level, t0Kg) {
-    return ctrlKgToKg(tMaxKg(cadenceRpm, t0Kg) * effortFull(level));
+    return ctrlKgToKg(tMaxKg(cadenceRpm, t0Kg) * effortFull(level) + legWeightCtrl(cadenceRpm));
 }
 
 /**
@@ -341,14 +346,14 @@ export function effortOutput(forceKg, cadenceRpm, level, t0Kg) {
     const mode = MODES[level.mode];
     const tMaxCtrl = tMaxKg(cadenceRpm, t0Kg);
     const eFull = effortFull(level);
-    const x = tMaxCtrl > 0 ? (kgToCtrlKg(forceKg) / tMaxCtrl) / eFull : 0;
+    const x = tMaxCtrl > 0 ? (Math.max(0, kgToCtrlKg(forceKg) - legWeightCtrl(cadenceRpm)) / tMaxCtrl) / eFull : 0;
     const u = effortCurve(x);
     const base = mode.s * u;
     const assisted = base * assistMultiplier(level);
     const cap = level.maxTorquePct / 100;
     return {
-        tMax: ctrlKgToKg(tMaxCtrl), fullKg: ctrlKgToKg(tMaxCtrl * eFull),
-        kneeKg: ctrlKgToKg(tMaxCtrl * eFull * effortKneeX()),
+        tMax: ctrlKgToKg(tMaxCtrl), fullKg: ctrlKgToKg(tMaxCtrl * eFull + legWeightCtrl(cadenceRpm)),
+        kneeKg: ctrlKgToKg(tMaxCtrl * eFull * effortKneeX() + legWeightCtrl(cadenceRpm)),
         eFull, x, u, base, assisted, cap, output: Math.min(assisted, cap), capped: assisted > cap,
     };
 }
@@ -391,9 +396,9 @@ export function holdMinimumIq(cadenceRpm, rider) {
 
 /**
  * The minimum at a pressure (firmware assist_v3_min_by_pressure): above 30 rpm a press lighter than
- * 600 CLU (8,1 kg) lowers it, down to two thirds at no pressure; 30..60 rpm blends in.
+ * 1500 CLU lowers it, down to two thirds at no pressure; 30..60 rpm blends in.
  */
-export const HOLD_MIN_FULL_CLU = 600;
+export const HOLD_MIN_FULL_CLU = 1500;
 export function pressureMinimumIq(cadenceRpm, rider, forceKg = Infinity) {
     const min = holdMinimumIq(cadenceRpm, rider);
     const clu = Number.isFinite(forceKg) ? kgToCtrlKg(forceKg) * 100 : HOLD_MIN_FULL_CLU;
