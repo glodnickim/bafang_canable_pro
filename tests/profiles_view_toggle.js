@@ -762,6 +762,18 @@ mod.registerHooks({
         check('profile carries base and converts', preset.riderStrengthX10kg === 450 && JSON.stringify(panel.levelsToBase(preset.levels,450,600).levels) === JSON.stringify(M.levels));
         const only = panel.loadModelFromBackup({levels:source});
         check('levels without base keep numbers and warn', JSON.stringify(M.levels) === JSON.stringify(source) && only.skipped.some(x => x.includes('kg')));
+        // A motor with a base of its own that did not answer in this read: an older base must not be used.
+        {
+            const caps = M.caps, readOk = M.readOk, rb = M.riderBaseline, before = JSON.stringify(M.levels);
+            M.caps = {...caps, model:true, rider:true, caps:0xFFFFFFF}; M.riderBaseline = {...P.factoryRider(), riderStrengthX10kg:450}; M.readOk = {levels:true, rider:false, boost:false};
+            check('test motor has a rider object', panel.v3RiderCanWrite());
+            const stale = panel.loadModelFromBackup({levels:source, rider:{...P.factoryRider(), riderStrengthX10kg:600}});
+            check('stale base: backup levels refused', !stale.loaded.includes('poziomy V3') && stale.skipped.some(x => x.includes('najpierw odczytaj')) && JSON.stringify(M.levels) === before);
+            check('stale base: levels not written', await panel.writeAllLevels() === false);
+            M.readOk = {levels:true, rider:true, boost:false};
+            check('fresh base: backup levels accepted', panel.loadModelFromBackup({levels:source, rider:{...P.factoryRider(), riderStrengthX10kg:600}}).loaded.includes('poziomy V3'));
+            M.caps = caps; M.readOk = readOk; M.riderBaseline = rb;
+        }
         check('equal base is byte identical', JSON.stringify(panel.levelsToBase(source,450,450).levels) === JSON.stringify(source));
     }
 

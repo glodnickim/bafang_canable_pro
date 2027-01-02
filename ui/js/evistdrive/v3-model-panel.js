@@ -177,9 +177,12 @@ export function levelsToBase(levels, fromT0, toT0) {
     return { levels: converted, unreachable };
 }
 const FILE_KG_UNKNOWN = 'Stary plik: sprawdź nacisk w kg w poziomach, może być inny niż przy zapisie.';
+/** The kilograms of the levels are only right with the motor's own base: a motor that has one must have answered in this read. */
+const baseKnown = () => !v3RiderCanWrite() || !!model.readOk?.rider;
+const BASE_MISSING = 'Odczyt z roweru nie jest pełny. Odczytaj ustawienia jeszcze raz.';
 const motorT0 = () => model.riderBaseline?.riderStrengthX10kg ?? 600;
 const conversionNotes = (items) => items.map(({ level, key, requested, actual }) =>
-    `P${level} ${key === 'range' ? 'pełna asysta' : 'kop na starcie'}: z pliku ${fmtNum(requested, 1)} kg, ten silnik pozwala na ${fmtNum(actual, 1)} kg`);
+    `P${level} ${key === 'range' ? 'pełna asysta' : 'kop na starcie'}: miało być ${fmtNum(requested, 1)} kg, ten silnik pozwala na ${fmtNum(actual, 1)} kg`);
 
 export function changeModeNative(level, mode, t0 = 30) {
     const next = { ...level, mode };
@@ -1756,6 +1759,7 @@ export async function readModelFromBike() {
 async function writeLevels(first, count, source = model.levels) {
     if (!socketReady()) return false;
     if (!model.readOk?.levels) { addLog('ERR', 'Najpierw odczytaj poziomy z roweru.'); return false; }
+    if (!baseKnown()) { addLog('ERR', BASE_MISSING); return false; }
     if (!v3ModelCanWrite()) {
         addLog('ERR', 'Model V3: zapis zablokowany — firmware nie zgłasza obsługi modelu.');
         return false;
@@ -1879,7 +1883,7 @@ export async function persistModel() {
     const levels = model.caps?.model ? P.cloneLevels(source.levels) : null;
     const rider = v3RiderCanWrite() ? { ...source.rider } : null;
     const fail = (why) => { model.note = `Zapis trwały niepotwierdzony: ${why}`; addLog('ERR', model.note); renderPanel(); return false; };
-    if ((levels && !model.readOk?.levels) || (rider && !model.readOk?.rider)) return fail('najpierw odczytaj ustawienia z roweru');
+    if ((levels && (!model.readOk?.levels || !baseKnown())) || (rider && !model.readOk?.rider)) return fail('najpierw odczytaj ustawienia z roweru');
     try {
         const result = await clientFor().persist(model.generation ?? 0xFFFF);
         if (!result.ok) return fail(result.text);
@@ -1912,27 +1916,30 @@ export async function persistModel() {
 
 const FACTORY_SAVE = 'Użyj „Zapisz na rowerze”, żeby trafiły do silnika.';
 async function restoreFactory() {
+    if (!baseKnown()) { model.note = BASE_MISSING; renderPanel(); return; }
     const converted = levelsToBase(P.factoryLevels(), 600, motorT0());
     model.levels = converted.levels;
     markEdited(0);
-    if (motorT0() === 600 && v3ModelCanWrite() && confirm('Przywrócić fabryczny preset wszystkich pięciu poziomów w sterowniku (RAM, op 5)?\nStan trwały zmieni się dopiero po "Zapisz na stałe".')) {
+    if (motorT0() === 600 && v3ModelCanWrite() && confirm('Przywrócić w silniku ustawienia fabryczne wszystkich pięciu poziomów?\nStan trwały zmieni się dopiero po "Zapisz na stałe".')) {
         const result = await clientFor().restoreFactory();
-        model.note = result.ok ? 'Fabryczny preset ustawiony w RAM sterownika.' : `Przywrócenie odrzucone: ${result.text}`;
+        model.note = result.ok ? 'Ustawienia fabryczne są w silniku do wyłączenia roweru.' : `Przywrócenie odrzucone: ${result.text}`;
         if (result.ok) { model.generation = result.generation; await readModelFromBike(); return; }
     } else {
-        model.note = [`Fabryczny preset ustawiony na ekranie (sterownik nie zmieniony). ${FACTORY_SAVE}`, ...conversionNotes(converted.unreachable)].join(' ');
+        model.note = [`Ustawienia fabryczne są na ekranie, silnik jeszcze bez zmian. ${FACTORY_SAVE}`, ...conversionNotes(converted.unreachable)].join(' ');
     }
     renderPanel();
 }
 
 async function restoreLevel(level) {
     if (!v3ModelCanWrite()) return;
+    if (!baseKnown()) { model.note = BASE_MISSING; renderPanel(); return; }
     if (motorT0() !== 600) {   /* the motor's own preset would give other kilograms here */
-        model.levels[level - 1] = levelsToBase(P.factoryLevels(), 600, motorT0()).levels[level - 1];
-        model.note = `Fabryczne ustawienia poziomu ${level} są na ekranie. ${FACTORY_SAVE}`;
+        const converted = levelsToBase(P.factoryLevels(), 600, motorT0());
+        model.levels[level - 1] = converted.levels[level - 1];
+        model.note = [`Fabryczne ustawienia poziomu ${level} są na ekranie. ${FACTORY_SAVE}`, ...conversionNotes(converted.unreachable.filter((x) => x.level === level))].join(' ');
         markEdited(level); renderPanel(); return;
     }
-    if (!confirm(`Przywrócić fabryczny preset poziomu ${level} w sterowniku (RAM, op 6)?`)) return;
+    if (!confirm(`Przywrócić w silniku ustawienia fabryczne poziomu ${level}?`)) return;
     const result = await clientFor().restoreLevel(level);
     if (!result.ok) { model.note = `Przywrócenie poziomu ${level} odrzucone: ${result.text}`; addLog('ERR', model.note); renderPanel(); return; }
     model.generation = result.generation;
@@ -1973,7 +1980,7 @@ export function loadModelFromBackup(v3) {
     if (v3?.levels) {
         const errors = Array.isArray(v3.levels) && v3.levels.length === P.LEVEL_COUNT
             ? v3.levels.flatMap((level, i) => P.validateLevel(level).map((e) => `P${i + 1}: ${e}`)) : ['zła liczba poziomów'];
-        if (!model.baseline) skipped.push('poziomy V3: najpierw odczytaj rower');
+        if (!model.baseline || !baseKnown()) skipped.push('poziomy V3: najpierw odczytaj rower');
         else if (errors.length) skipped.push(`poziomy V3: ${errors.join('; ')}`);
         else {
             const sourceT0 = v3.rider?.riderStrengthX10kg;
@@ -2026,7 +2033,7 @@ export function loadModelFromBackup(v3) {
 
 /** What the top bar's Save… may send for the model and the rider object. */
 export const v3ModelScope = () => {
-    const writable = v3ModelCanWrite() && !!model.readOk?.levels;
+    const writable = v3ModelCanWrite() && !!model.readOk?.levels && baseKnown();
     const riderWritable = v3RiderCanWrite() && !!model.readOk?.rider;
     const boostWritable = v3BoostCanWrite() && !!model.readOk?.boost;
     return {
@@ -2065,6 +2072,7 @@ function bindPresetButtons() {
         if (!file) return;
         try {
             const preset = P.parsePreset(await file.text());
+            if (model.baseline && !baseKnown()) throw new Error(BASE_MISSING);
             const base = preset.riderStrengthX10kg;
             const converted = base === undefined ? { levels: preset.levels, unreachable: [] } : levelsToBase(preset.levels, base, motorT0());
             model.levels = converted.levels;

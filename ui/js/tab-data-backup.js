@@ -58,7 +58,8 @@ backupElements.restoreBackupButton.onclick = () => {
         addLog('INFO', `Backup loaded into this window only, nothing was sent to the bike. In the file: ${present.join(', ') || 'no settings'}.`
             + (missing.length ? ` Not in the file: ${missing.join(', ')}.` : ''));
         v3.skipped.forEach((why) => addLog('WARN', `Backup — ${why}.`));
-        autoPopup('Loaded into this window. The bike has not changed.');
+        if (v3.skipped.length) alert(`Loaded into this window. The bike has not changed.\n\nCheck before saving:\n${v3.skipped.join('\n')}`);
+        else autoPopup('Loaded into this window. The bike has not changed.');
     };
     reader.readAsText(file);
 };
