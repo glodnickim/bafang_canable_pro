@@ -179,6 +179,8 @@ export function levelsToBase(levels, fromT0, toT0) {
 const FILE_KG_UNKNOWN = 'Stary plik: sprawdź nacisk w kg w poziomach, może być inny niż przy zapisie.';
 /** The kilograms of the levels are only right with the motor's own base: a motor that has one must have answered in this read. */
 const baseKnown = () => !v3RiderCanWrite() || !!model.readOk?.rider;
+/** Levels and base from two different reads may belong to two motors: a file must not join them. */
+const fileBase = () => !v3RiderCanWrite() && !model.riderBaseline ? 600 : (model.riderBaseline && model.levelsRead === model.riderRead ? motorT0() : undefined);
 const BASE_MISSING = 'Odczyt z roweru nie jest pełny. Odczytaj ustawienia jeszcze raz.';
 const motorT0 = () => model.riderBaseline?.riderStrengthX10kg ?? 600;
 const conversionNotes = (items) => items.map(({ level, key, requested, actual }) =>
@@ -740,6 +742,7 @@ function levelCard(index) {
     if (advanced) {
         actions.append(
             button('Fabryczne na ekranie', 'btn btn-secondary btn-sm', () => {
+                if (!baseKnown()) { model.note = BASE_MISSING; renderPanel(); return; }
                 const converted = levelsToBase(P.factoryLevels(), 600, motorT0());
                 model.levels[index] = converted.levels[index];
                 model.note = conversionNotes(converted.unreachable.filter((x) => x.level === index + 1)).join('; ');
@@ -1689,6 +1692,7 @@ export async function discoverModel(limitMs) {
 export async function readModelFromBike() {
     // Which objects this call read fresh from the bike; the save path requires them (review B).
     model.readOk = { levels: false, rider: false, boost: false };
+    const readId = model.readId = (model.readId ?? 0) + 1;
     const epoch = connectionEpoch;
     await discoverModel();
     if (model.caps && !model.caps.boost) { model.boost = P.boostDefaults(); model.boostBaseline = null; model.boostSaved = null; model.boostPending = false; }
@@ -1709,7 +1713,7 @@ export async function readModelFromBike() {
             model.baseline = P.cloneLevels(back.levels);
             model.generation = back.generation;
             model.rangeKnown = back.rangeKnown;
-            model.readOk.levels = true;
+            model.readOk.levels = true; model.levelsRead = readId;
             notes.push(back.rangeKnown ? 'Poziomy odczytane.' : 'Poziomy odczytane (obiekt w wersji 1, bez ustawienia pełnej asysty).');
             addLog('DATA', `Model V3 odczytany (generacja ${back.generation}, wersja ${back.schemaVersion}).`);
         } catch (error) {
@@ -1725,7 +1729,7 @@ export async function readModelFromBike() {
             model.riderBaseline = { ...back.rider };
             model.riderWire = { ...back.wire };
             model.generation = back.generation;
-            model.readOk.rider = true;
+            model.readOk.rider = true; model.riderRead = readId;
             notes.push('Rowerzysta i sprzęt odczytane.');
         } catch (error) {
             notes.push(`Odczyt „Rowerzysta i sprzęt” nie powiódł się: ${error.message}`);
@@ -1965,6 +1969,7 @@ export const v3Busy = () => v3Saving() || P.v3AnswerPending();
 export function modelForBackup() {
     const levels = model.baseline ? P.cloneLevels(model.baseline) : null;
     const rider = model.riderBaseline ? { ...model.riderBaseline } : null;
+    if (rider && levels && fileBase() === undefined) delete rider.riderStrengthX10kg;   // the file then asks to check the kilograms
     // Without a Boost read the key is left out, so such a file never changes Boost.
     const boost = model.boostBaseline ? { ...model.boostBaseline } : null;
     return levels || rider || boost ? { levels, rider, ...(boost ? { boost } : {}) } : null;
@@ -2056,7 +2061,7 @@ export const v3ModelScope = () => {
 
 function bindPresetButtons() {
     el('evdV3PresetExport')?.addEventListener('click', () => {
-        const preset = P.buildPreset(model.levels, el('evdV3PresetName')?.value || '', el('evdV3PresetNote')?.value || '', motorT0());
+        const preset = P.buildPreset(model.levels, el('evdV3PresetName')?.value || '', el('evdV3PresetNote')?.value || '', fileBase());
         const blob = new Blob([JSON.stringify(preset, null, 2)], { type: 'application/json' });
         const link = document.createElement('a');
         link.href = URL.createObjectURL(blob);
@@ -2072,7 +2077,7 @@ function bindPresetButtons() {
         if (!file) return;
         try {
             const preset = P.parsePreset(await file.text());
-            if (model.baseline && !baseKnown()) throw new Error(BASE_MISSING);
+            if (!baseKnown()) throw new Error(BASE_MISSING);
             const base = preset.riderStrengthX10kg;
             const converted = base === undefined ? { levels: preset.levels, unreachable: [] } : levelsToBase(preset.levels, base, motorT0());
             model.levels = converted.levels;

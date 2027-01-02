@@ -770,6 +770,14 @@ mod.registerHooks({
             const stale = panel.loadModelFromBackup({levels:source, rider:{...P.factoryRider(), riderStrengthX10kg:600}});
             check('stale base: backup levels refused', !stale.loaded.includes('poziomy V3') && stale.skipped.some(x => x.includes('najpierw odczytaj')) && JSON.stringify(M.levels) === before);
             check('stale base: levels not written', await panel.writeAllLevels() === false);
+            const file = () => panel.modelForBackup().rider;
+            [M.levelsRead, M.riderRead] = [8, 7];
+            check('levels newer than the base: the backup does not join them', !('riderStrengthX10kg' in file()) && file().iqMinLow !== undefined);
+            [M.levelsRead, M.riderRead] = [7, 8];
+            check('base newer than the levels: the backup does not join them', !('riderStrengthX10kg' in file()));
+            [M.levelsRead, M.riderRead] = [8, 8];
+            check('one read: the backup carries the base', file().riderStrengthX10kg === 450);
+            [M.levelsRead, M.riderRead] = [undefined, undefined];
             M.readOk = {levels:true, rider:true, boost:false};
             check('fresh base: backup levels accepted', panel.loadModelFromBackup({levels:source, rider:{...P.factoryRider(), riderStrengthX10kg:600}}).loaded.includes('poziomy V3'));
             M.caps = caps; M.readOk = readOk; M.riderBaseline = rb;
