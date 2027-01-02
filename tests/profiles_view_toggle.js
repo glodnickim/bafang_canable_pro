@@ -285,10 +285,10 @@ mod.registerHooks({
     advancedBtn.click();
     check('click Zaawansowany -> stored', storage.get('evdProfilesView') === 'advanced' && root.dataset.view === 'advanced');
     const carryCaption = () => byId('evdV3-0-carry').parent.all((n) => n.classList.contains('evd-v3-effective'))[0].textContent;
-    check('old carry caption includes time and distance', /tryb:.*%.*s.*m.*%.*s.*m/.test(carryCaption()) && carryCaption().includes('1,2 s'));
+    check('old carry caption includes time and distance', /tryb: [\d.]+–[\d.]+ %/.test(carryCaption()) && carryCaption().includes('1,2 s'));
     panel._modelForTests.caps.carryV2 = true;
     panel.renderPanel();
-    check('new carry caption includes 3 s, 5 m and EN marker', carryCaption().includes('3 s') && carryCaption().includes('5 m') && carryCaption().includes('poza EN 15194'));
+    check('new carry caption has short range', carryCaption().includes('tryb: 10–40 %'));
     const carryLegend = byId('evdV3Legend').all((n) => n.tagName === 'DT' && n.textContent.includes('Dopych'))[0];
     check('new carry legend mentions 20 km/h', carryLegend.children[0].getAttribute('data-help').includes('20 km/h'));
     panel._modelForTests.caps.carryV2 = false;
@@ -309,11 +309,30 @@ mod.registerHooks({
                 M.caps.carryV2 = v2;
                 for (const c of [0, 50, 60, 100]) {
                     const got = panel.describeEffective({ ...eco, carry: c }, 'carry');
-                    const want = push ? expected[v2][c].replace(/siła \d+/, 'siła 67') : expected[v2][c]; // ECO: the motor keeps at least 2/3
+                    const want = push ? ({ 0: 'wył.', 50: 'najwyżej 1,5 m lub 1,2 s · siła 67 %', 60: 'najwyżej 2 m lub 1,6 s · siła 67 %', 100: 'najwyżej 5 m lub 3 s · siła 67 % (poza EN 15194)' })[c] : expected[v2][c];
                     check(`carry text v2=${v2} push=${push} slider=${c}`, got === want, `(got "${got}", want "${want}")`);
                 }
             }
             panel.renderPanel();
+            const row = () => byId('evdV3-0-carry').parent;
+            const box = () => row().all((n) => n.classList.contains('evd-sl-number'))[0];
+            const label = () => row().all((n) => n.tagName === 'LABEL')[0].textContent;
+            check(`carry label push=${push}`, label() === (push ? 'Dopych (najwyżej, m)' : 'Dopych (siła, %)'));
+            if (push) {
+                const saved = M.levels[0].carry;
+                for (const [c, value] of [[0, '0'], [50, '1.5'], [60, '2'], [100, '5']]) {
+                    M.levels[0].carry = c; panel.renderPanel();
+                    check(`carry metres box ${c}`, box().value === value);
+                }
+                check('carry 100 preserved on render', M.levels[0].carry === 100);
+                check('carry axis metres', byId('evdV3-0-carry').min === '0' && byId('evdV3-0-carry').max === '5' && byId('evdV3-0-carry').step === '0.1');
+                box().value = '2.0'; box().dispatch('change');
+                check('carry typed 2 m', panel.describeEffective(M.levels[0], 'carry') === 'najwyżej 2 m lub 1,6 s · siła 67 %');
+                check('carry no mode range', !carryCaption().includes('tryb:'));
+                box().value = '6'; box().dispatch('change');
+                check('carry above 5 selects 100', M.levels[0].carry === 100);
+                M.levels[0].carry = saved; panel.renderPanel();
+            } else check('carry short range', carryCaption().includes('tryb: 10–40 %'));
             const note = () => byId('evdV3Card-0').all((n) => n.classList.contains('evd-v3-carry-note'))[0]?.textContent;
             check(`carry note push=${push}`, note() === (push ? pushNote : oldNote), `(got "${note()}")`);
             const legend = () => byId('evdV3Legend').all((n) => n.tagName === 'DT' && n.textContent.includes('Dopych'))[0];
@@ -366,7 +385,7 @@ mod.registerHooks({
         const c = `@evdV3Card-${i}`;
         P.MODES.forEach((m) => required.push(`BUTTON:${m.name}${c}`));
         ['assist', 'attack', 'release', 'start', 'carry', 'range'].forEach((k) => required.push(`INPUT:evdV3-${i}-${k}${c}`));
-        ['Asysta', 'Narastanie', 'Opadanie', 'Kop na starcie', 'Dopych', 'Zakres'].forEach((l) => required.push(`INPUT:${l}, poziom ${i + 1}${c}`));
+        ['Asysta', 'Narastanie', 'Opadanie', 'Kop na starcie', 'Dopych (siła, %)', 'Zakres'].forEach((l) => required.push(`INPUT:${l}, poziom ${i + 1}${c}`));
         required.push(`INPUT:Max Power w watach, poziom ${i + 1}${c}`, `INPUT:Moc maks.: limit sprzętu, poziom ${i + 1}${c}`, `INPUT:Max Torque w procentach, poziom ${i + 1}${c}`,
             `BUTTON:Fabryczne na ekranie${c}`, `BUTTON:Fabryczne w sterowniku${c}`, `BUTTON:evdV3WriteOne-${i}${c}`);
         const name = P.MODES[panel._modelForTests.levels[i].mode].name;

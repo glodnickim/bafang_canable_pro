@@ -136,11 +136,15 @@ export function nativeValue(level, key, t0 = 30) {
     if (key === 'attack') return eff.attackRealMs / 1000;
     if (key === 'release') return eff.releaseMs / 1000;
     if (key === 'start') return P.startFullForceKg(level, t0) ?? 0;
-    if (key === 'carry') return P.carryLimits(level, !!model.caps?.carryV2).pct;
+    if (key === 'carry') {
+        const limits = P.carryLimits(level, model.caps?.carryPush ? true : !!model.caps?.carryV2);
+        return model.caps?.carryPush ? limits.m : limits.pct;
+    }
     return P.fullEffortKg(60, level, t0);
 }
 
 export function nativeToCorrection(level, key, value, t0 = 30) {
+    if (key === 'carry' && model.caps?.carryPush && value > 5) return { correction: 100, clipped: true };
     const off = key === 'start' || key === 'carry';
     if (off && value === 0) return { correction: 0, clipped: false };
     const first = off ? 1 : 0;
@@ -166,15 +170,16 @@ export function changeModeNative(level, mode, t0 = 30) {
     return { level: next, clipped };
 }
 
-const nativeDigits = (key) => key === 'assist' || key === 'carry' ? 0 : key === 'start' || key === 'range' ? 1 : 2;
+const nativeDigits = (key) => key === 'carry' && model.caps?.carryPush ? 1 : key === 'assist' || key === 'carry' ? 0 : key === 'start' || key === 'range' ? 1 : 2;
 const nativeText = (level, key, t0 = 30) => {
     const value = nativeValue(level, key, t0);
     if ((key === 'start' || key === 'carry') && value === 0) return 'wył.';
     const n = (v, digits = nativeDigits(key)) => String(Number(v.toFixed(digits))).replace('.', ',');
     if (key === 'carry') {
-        const limits = P.carryLimits(level, !!model.caps?.carryV2);
+        const limits = P.carryLimits(level, model.caps?.carryPush ? true : !!model.caps?.carryV2);
         /* Newer motors keep at least 2/3 of the assistance and never add any. */
         const pct = model.caps?.carryPush ? clamp(limits.pct, 67, 100) : limits.pct;
+        if (model.caps?.carryPush) return `najwyżej ${n(limits.m, 1)} m lub ${n(limits.s, 1)} s · siła ${n(pct, 0)} %${limits.m > 2 ? ' (poza EN 15194)' : ''}`;
         return `siła ${n(pct)} % · najwyżej ${n(limits.s, 1)} s lub ${n(limits.m, 1)} m${limits.m > 2 ? ' (poza EN 15194)' : ''}`;
     }
     return `${n(value)} ${key === 'assist' ? '%' : key === 'attack' || key === 'release' ? 's' : 'kg'}`;
@@ -319,6 +324,7 @@ const START_OFF_ROOM_KG = 6;
  * (x0.5..x2 of each mode default); the band a level's mode can reach is drawn on the track.
  */
 export function nativeAxis(key, t0 = 30) {
+    if (key === 'carry' && model.caps?.carryPush) return { min: 0, max: 5, step: 0.1 };
     const first = key === 'start' || key === 'carry' ? 1 : 0;
     const values = P.MODES.flatMap((mode) => [first, 100].map((c) => nativeValue({ ...P.factoryLevels()[0], mode: mode.id, [key]: c }, key, t0)));
     const step = NATIVE_STEP[key];
@@ -348,6 +354,7 @@ function carryNote() {
 
 function correctionSlider(index, spec) {
     const level = model.levels[index];
+    const sliderLabel = spec.key === 'carry' ? (model.caps?.carryPush ? 'Dopych (najwyżej, m)' : 'Dopych (siła, %)') : spec.label;
     const t0 = (model.riderBaseline ? model.rider : P.factoryRider()).riderStrengthX10kg / 10;
     const disabled = spec.key === 'range' && !model.rangeKnown;
     const at = (v) => ({ ...level, [spec.key]: v });
@@ -365,9 +372,9 @@ function correctionSlider(index, spec) {
     const endpoint = (v) => nativeText(at(v), spec.key, t0);
     let caption;
     const s = bigSlider({
-        id: `evdV3-${index}-${spec.key}`, label: spec.label, min: axis.min, max: axis.max, step: axis.step,
+        id: `evdV3-${index}-${spec.key}`, label: sliderLabel, min: axis.min, max: axis.max, step: axis.step,
         get: pos, badge: () => nativeText(level, spec.key, t0), band,
-        numberAria: isAdvanced() ? `${spec.label}, poziom ${index + 1}` : null,
+        numberAria: isAdvanced() ? `${sliderLabel}, poziom ${index + 1}` : null,
         numberStep: 'any',
         numberValue: () => (spec.off && level[spec.key] === 0 ? 0 : Number(nativeValue(level, spec.key, t0).toFixed(nativeDigits(spec.key)))),
         onNumber: (v) => {
@@ -391,7 +398,12 @@ function correctionSlider(index, spec) {
         const preview = spec.key === 'range' && !model.riderBaseline ? ' · podgląd: siła domyślna' : '';
         const warning = spec.key === 'assist' && nativeValue(level, 'assist', t0) > 1000 ? ' · HMI: maks. 1000%' : '';
         const part = spec.key === 'attack' ? ` do 2/3 prądu (do 100 % ok. ${fmtNum(nativeValue(level, 'attack', t0) / P.RATE_SCALE, 1)} s)` : spec.key === 'release' ? ' z 2/3 prądu' : '';
-        return `${label}${nativeText(level, spec.key, t0)}${part}${spec.key === 'range' ? ' @60' : ''} · tryb: ${span(ends[0])}–${span(ends[1])}${preview}${warning}`;
+        if (spec.key === 'carry') {
+            const text = nativeText(level, spec.key, t0);
+            if (model.caps?.carryPush) return text;
+            return `${text} · tryb: ${Math.round(nativeValue(at(ends[0]), spec.key, t0))}–${Math.round(nativeValue(at(ends[1]), spec.key, t0))} %`;
+        }
+        return `${label}${nativeText(level, spec.key, t0)}${part}${spec.key === 'range' ? ' przy 60 obr/min (liczone z „Twojej siły”)' : ''} · tryb: ${span(ends[0])}–${span(ends[1])}${preview}${warning}`;
     }
     if (isAdvanced()) {
         caption = node('div', 'evd-v3-effective', details());
@@ -813,7 +825,7 @@ function riderSection() {
         if (disabled) item.classList.add('is-preview');
         return item;
     };
-    grid.appendChild(slider({ id: 'evdV3RiderStrength', label: 'Twoja siła (kg)', technical: r.strengthWide ? 'prawdziwe kg na pedale, korba 165 mm · 10–50 kg' : 'prawdziwe kg na pedale, korba 165 mm · 10–26 kg (ten firmware)',
+    grid.appendChild(slider({ id: 'evdV3RiderStrength', label: 'Twoja siła (kg)', technical: r.strengthWide ? 'baza dla wszystkich poziomów · prawdziwe kg na pedale, korba 165 mm · 10–50 kg' : 'baza dla wszystkich poziomów · prawdziwe kg na pedale, korba 165 mm · 10–26 kg (ten firmware)',
         help: 'Nacisk na pedał (prawdziwe kg przy korbie 165 mm), przy którym jest pełna asysta: przy stojącej korbie i zakresie trybu 50; przy wyższej kadencji próg maleje, limity trybu nadal działają. Osoba lekka: mniej, np. 15 kg. Osoba ciężka i mocna: do ok. 50 kg. Dawne ustawienie 60 to ok. 26 kg. Powyżej 26 kg tylko firmware z szerokim zakresem (starszy pokazuje maks. 26 kg). Powyżej 20 kg wartości są wyliczone z trendu czujnika, nie zmierzone. Przed powrotem na starszy firmware ustaw ≤ 26 kg.', min: 10, max: r.strengthWide ? 50.5 : 26, step: 0.5,
         get: () => Math.round(P.ctrlKgToKg(r.riderStrengthX10kg / 10) * 2) / 2,
         set: (v) => { r.riderStrengthX10kg = Math.min(r.strengthWide ? P.RIDER_LIMITS.strengthMax : P.RIDER_LIMITS.strengthMaxOld, Math.max(P.RIDER_LIMITS.strengthMin, Math.round(P.kgToCtrlKg(v) * 10))); },
