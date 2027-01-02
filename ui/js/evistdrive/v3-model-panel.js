@@ -173,7 +173,9 @@ const nativeText = (level, key, t0 = 30) => {
     const n = (v, digits = nativeDigits(key)) => String(Number(v.toFixed(digits))).replace('.', ',');
     if (key === 'carry') {
         const limits = P.carryLimits(level, !!model.caps?.carryV2);
-        return `${n(limits.pct)} % · ${n(limits.s, 1)} s · ${n(limits.m, 1)} m${limits.m > 2 ? ' (poza EN 15194)' : ''}`;
+        /* Newer motors keep at least 2/3 of the assistance and never add any. */
+        const pct = model.caps?.carryPush ? clamp(limits.pct, 67, 100) : limits.pct;
+        return `siła ${n(pct)} % · najwyżej ${n(limits.s, 1)} s lub ${n(limits.m, 1)} m${limits.m > 2 ? ' (poza EN 15194)' : ''}`;
     }
     return `${n(value)} ${key === 'assist' ? '%' : key === 'attack' || key === 'release' ? 's' : 'kg'}`;
 };
@@ -335,6 +337,13 @@ export function axisToCorrection(level, key, value, t0 = 30) {
     if (key === 'carry' && value < lo / 2) return 0;
     if (key === 'start' && value > hi + START_OFF_ROOM_KG / 2) return 0;
     return nativeToCorrection(level, key, clamp(value, lo, hi), t0).correction;
+}
+
+function carryNote() {
+    const text = model.caps?.carryPush
+        ? 'Tyle najwyżej silnik jeszcze pcha po zatrzymaniu korby. Lekkie pchnięcie daje ok. 1/3 tej długości, mocne całą. Kończy się na czasie albo drodze, co przyjdzie pierwsze.'
+        : 'Tyle najwyżej silnik jeszcze pcha po zatrzymaniu korby. Kończy się na czasie albo drodze, co przyjdzie pierwsze. Ten silnik może skrócić dopych do 2 m.';
+    return node('p', 'evd-v3-muted evd-v3-carry-note', text);
 }
 
 function correctionSlider(index, spec) {
@@ -681,6 +690,7 @@ function levelCard(index) {
     if (model.clipIndex === index) body.appendChild(node('div', 'evd-v3-effective', 'przycięto do zakresu trybu'));
     SLIDERS.filter((spec) => advanced || spec.simple).forEach((spec) => {
         body.appendChild(correctionSlider(index, spec));
+        if (spec.key === 'carry') body.appendChild(carryNote());
         if (!advanced && spec.key === 'assist') body.appendChild(powerSlider(index));
     });
     if (advanced) body.appendChild(limitsRow(index));
@@ -723,8 +733,16 @@ function legendSection() {
     LEGEND.filter((item) => isAdvanced() || !item.adv).forEach((item) => {
         const dt = node('dt', '', item.name);
         const v2 = !!model.caps?.carryV2;
-        const short = item.name === 'Dopych (Carry)' ? `Po mocnym nacisku i zatrzymaniu korby, do ${v2 ? '20' : '10'} km/h. 0 = wył.` : item.short;
-        const full = item.name === 'Dopych (Carry)' ? `Po mocnym nacisku i zatrzymaniu korby silnik jeszcze pcha do ${v2 ? '20' : '10'} km/h. Suwak: 0 = wył., 50 = 1,2 s / 1,5 m, 100 = ${v2 ? '3 s / 5 m' : '1,2 s / 1,5 m'}; rośnie też siła. Przerywa hamulec, ruch korby w dowolną stronę, gwałtowne przyspieszenie${v2 ? ' lub przekroczenie 20 km/h' : ''}.${v2 ? ' Ponad 2 m jest poza EN 15194 (test).' : ''}` : item.full;
+        const push = !!model.caps?.carryPush;
+        const units = `% = jaka część wspomagania sprzed zatrzymania zostaje (${push ? 'co' : 'od silnika 0.803 co'} najmniej ok. 2/3), s i m = najdłuższy czas i droga.`;
+        const short = item.name === 'Dopych (Carry)'
+            ? (push ? `Po mocnym nacisku i zatrzymaniu korby. ${units} 0 = wył.` : `Po mocnym nacisku i zatrzymaniu korby, do ${v2 ? '20' : '10'} km/h. 0 = wył.`)
+            : item.short;
+        const full = item.name === 'Dopych (Carry)'
+            ? (push
+                ? `Po mocnym nacisku i zatrzymaniu korby silnik jeszcze pcha. ${units} O tym, ile z tej długości wykorzystasz, decyduje siła pchnięcia: lekkie pchnięcie daje ok. 1/3, mocne całą. Kończy się na czasie albo drodze, co przyjdzie pierwsze. Przerywa hamulec, ruch korby w dowolną stronę lub gwałtowne przyspieszenie. 0 = wył.`
+                : `Po mocnym nacisku i zatrzymaniu korby silnik jeszcze pcha do ${v2 ? '20' : '10'} km/h. ${units} Suwak: 0 = wył., 50 = 1,2 s / 1,5 m, 100 = ${v2 ? '3 s / 5 m' : '1,2 s / 1,5 m'}; rośnie też siła. Przerywa hamulec, ruch korby w dowolną stronę, gwałtowne przyspieszenie${v2 ? ' lub przekroczenie 20 km/h' : ''}.${v2 ? ' Ponad 2 m jest poza EN 15194 (test).' : ''}`)
+            : item.full;
         dt.appendChild(helpBadge(full));
         list.append(dt, node('dd', '', short));
     });

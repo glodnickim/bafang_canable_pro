@@ -57,6 +57,7 @@ export const CAP_RIDER_STRENGTH_WIDE = 1 << 17;
 export const CAP_SOFT_MIN = 1 << 18;
 export const CAP_FULL_EFFORT_RANGE = 1 << 19;
 export const CAP_BOOST = 1 << 20;
+export const CAP_CARRY_PUSH = 1 << 21;
 
 export const crc8Smbus = globalThis.evistBoostCrc8;
 /**
@@ -677,6 +678,7 @@ export function parseCaps(bytes) {
         riderMapV2: (caps & CAP_RIDER_MAP_V2) !== 0,
         assistCap800: (caps & CAP_ASSIST_800) !== 0,
         carryV2: (caps & CAP_CARRY_V2) !== 0,
+        carryPush: (caps & CAP_CARRY_PUSH) !== 0,
         softMin: (caps & CAP_SOFT_MIN) !== 0,
         fullEffortRange: (caps & CAP_FULL_EFFORT_RANGE) !== 0,
         boost: (caps & CAP_BOOST) !== 0,

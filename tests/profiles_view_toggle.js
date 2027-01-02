@@ -293,6 +293,52 @@ mod.registerHooks({
     check('new carry legend mentions 20 km/h', carryLegend.children[0].getAttribute('data-help').includes('20 km/h'));
     panel._modelForTests.caps.carryV2 = false;
     panel.renderPanel();
+    // Carry slider text, note and legend with and without carryPush (bit 21).
+    {
+        const M = panel._modelForTests;
+        const eco = { ...P.factoryLevels()[0], mode: 0 };
+        const expected = {
+            false: { 0: 'wył.', 50: 'siła 20 % · najwyżej 1,2 s lub 1,5 m', 60: 'siła 23 % · najwyżej 1,2 s lub 1,5 m', 100: 'siła 40 % · najwyżej 1,2 s lub 1,5 m' },
+            true: { 0: 'wył.', 50: 'siła 20 % · najwyżej 1,2 s lub 1,5 m', 60: 'siła 23 % · najwyżej 1,6 s lub 2 m', 100: 'siła 40 % · najwyżej 3 s lub 5 m (poza EN 15194)' },
+        };
+        const pushNote = 'Tyle najwyżej silnik jeszcze pcha po zatrzymaniu korby. Lekkie pchnięcie daje ok. 1/3 tej długości, mocne całą. Kończy się na czasie albo drodze, co przyjdzie pierwsze.';
+        const oldNote = 'Tyle najwyżej silnik jeszcze pcha po zatrzymaniu korby. Kończy się na czasie albo drodze, co przyjdzie pierwsze. Ten silnik może skrócić dopych do 2 m.';
+        for (const push of [false, true]) {
+            M.caps.carryPush = push;
+            for (const v2 of [false, true]) {
+                M.caps.carryV2 = v2;
+                for (const c of [0, 50, 60, 100]) {
+                    const got = panel.describeEffective({ ...eco, carry: c }, 'carry');
+                    const want = push ? expected[v2][c].replace(/siła \d+/, 'siła 67') : expected[v2][c]; // ECO: the motor keeps at least 2/3
+                    check(`carry text v2=${v2} push=${push} slider=${c}`, got === want, `(got "${got}", want "${want}")`);
+                }
+            }
+            panel.renderPanel();
+            const note = () => byId('evdV3Card-0').all((n) => n.classList.contains('evd-v3-carry-note'))[0]?.textContent;
+            check(`carry note push=${push}`, note() === (push ? pushNote : oldNote), `(got "${note()}")`);
+            const legend = () => byId('evdV3Legend').all((n) => n.tagName === 'DT' && n.textContent.includes('Dopych'))[0];
+            const dl = legend().parent;
+            const short = dl.children[dl.children.indexOf(legend()) + 1]?.textContent ?? '';
+            const full = legend().children[0].getAttribute('data-help');
+            check(`carry legend push=${push} explains % s m`,
+                /% = jaka część wspomagania sprzed zatrzymania zostaje \((od silnika 0\.803 )?co najmniej ok\. 2\/3\)/.test(full)
+                && /s i m = najdłuższy czas i droga/.test(full)
+                && /^Po mocnym nacisku i zatrzymaniu korby/.test(short));
+            if (push) check('carry legend with push: no km/h, press strength decides', !/km\/h/.test(short) && !/km\/h/.test(full)
+                && /siła pchnięcia/.test(full) && /ok\. 1\/3/.test(full));
+            else check('carry legend without push keeps 20/10 km/h wording', /km\/h/.test(short) && /km\/h/.test(full));
+        }
+        // Note is present before reading the bike (no caps yet) in the advanced view.
+        const savedCaps = M.caps;
+        M.caps = null;
+        panel.setProfilesView('advanced');
+        panel.renderPanel();
+        check('carry note visible before read', byId('evdV3Card-0').all((n) => n.classList.contains('evd-v3-carry-note'))[0]?.textContent === oldNote);
+        M.caps = savedCaps;
+        M.caps.carryV2 = false;
+        M.caps.carryPush = false;
+        panel.renderPanel();
+    }
     // The retired LS experiment must not appear even on firmware that still advertises bit 15.
     const savedRider = { ...panel._modelForTests.rider };
     for (const bits of [0, 0x8000]) {
@@ -361,7 +407,7 @@ mod.registerHooks({
         const cards = root.all((n) => n.classList.contains('evd-v3-card'));
         const helpInCards = cards.flatMap((c) => c.all((n) => n.classList.contains('ebics-help') && !n.classList.contains('evd-warn-badge')));
         check(`${view}: no help badges in level cards`, helpInCards.length === 0);
-        check(`${view}: no long text in level cards`, cards.every((c) => c.all((n) => n._text.length > 80).length === 0));
+        check(`${view}: no long text in level cards`, cards.every((c) => c.all((n) => n._text.length > 80 && !n.closestClass('evd-v3-carry-note') && !n.closestClass('evd-v3-effective')).length === 0));
         const helps = root.all((n) => n.getAttribute('data-help') && !n.classList.contains('evd-warn-badge')).map((n) => n.getAttribute('data-help'));
         const dup = helps.filter((t, i) => helps.indexOf(t) !== i);
         check(`${view}: every help text appears once`, dup.length === 0, JSON.stringify(dup));

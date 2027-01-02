@@ -24,6 +24,7 @@ const throwsMsg = (name, fn, part) => {
         check(`carry limits ${c}, v2=${v2}`, [got.pct, got.s, got.m].every((x, i) => Math.abs(x - expected[i]) < 0.0002));
     }
     check('carry bit 16', P.CAP_CARRY_V2 === 65536);
+    check('carry push bit 21', P.CAP_CARRY_PUSH === (1 << 21));
 
     eq('Boost CRC SMBUS reference', P.crc8Smbus(Uint8Array.from('123456789', (c) => c.charCodeAt(0))), 0xf4);
     const boost = P.boostDefaults();
@@ -203,8 +204,10 @@ const throwsMsg = (name, fn, part) => {
     caps[0] = 0x42; caps[1] = 0x56; caps[2] = 2; caps[3] = 2;
     const setCaps = (value) => { caps[12] = value & 0xFF; caps[13] = (value >> 8) & 0xFF; caps[14] = (value >>> 16) & 0xFF; caps[15] = (value >>> 24) & 0xFF; seal(caps); return Uint8Array.from(caps); };
     const noModel = P.parseCaps(setCaps(0x7F));
-    check('carry capability absent', !noModel.carryV2);
+    check('carry capability absent', !noModel.carryV2 && !noModel.carryPush);
     check('carry capability bit 16 parsed', P.parseCaps(setCaps(P.CAP_CARRY_V2)).carryV2);
+    check('carry push capability bit 21 parsed', P.parseCaps(setCaps(P.CAP_CARRY_PUSH)).carryPush && !P.parseCaps(setCaps(P.CAP_CARRY_PUSH)).carryV2);
+    check('bit 20 is not carry push', !P.parseCaps(setCaps(P.CAP_BOOST)).carryPush);
     check('bit 15 is not carry', !P.parseCaps(setCaps(1 << 15)).carryV2);
     check('retired bit 15 is ignored, not carry', !('angleLs' in P.parseCaps(setCaps(0x8000))) && !P.parseCaps(setCaps(0x8000)).carryV2);
     eq('caps without bit 8 -> no model', noModel.model, false);
