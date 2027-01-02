@@ -1,6 +1,6 @@
 {
   "name": "openbafang-cannable",
-  "version": "1.0.44",
+  "version": "1.0.45",
   "description": "CAN bus interface for Bafang motor controllers",
   "main": "server.js",
   "bin": "app.js",

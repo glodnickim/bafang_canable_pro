@@ -6,6 +6,16 @@
  - Canable with STM32F072 or STM32G431 processor and candlelight firmware ([Ebay](https://www.ebay.com/itm/156316405598),[Aliexpress](https://pl.aliexpress.com/item/1005006029234562.html))
  - 5 pin Cable with male and famale plugs ([Ebay](https://www.ebay.com/itm/197421023105),[Aliexpress](https://pl.aliexpress.com/item/1005005307670708.html))
 
+## v1.0.45
+
+- Jeden suwak nacisku na poziom: „Pełna asysta przy nacisku (kg)”. Globalny suwak „Twoja siła” usunięty.
+  Zapisane ustawienia i odczucie z jazdy się nie zmieniają.
+- Dopych pokazany w metrach i sekundach, gdy silnik ma dopych zależny od siły pchnięcia (od 0.818).
+  W starszych silnikach zostaje w procentach.
+- Kopia ustawień i plik profilu zachowują kilogramy po przeniesieniu na inny silnik. Gdy czegoś nie da się
+  przenieść dokładnie, strona to pokazuje.
+- Przy niepełnym odczycie strona nie zapisuje poziomów i prosi o ponowny odczyt.
+
 ## v1.0.44
 
 - Wgrywanie wyświetlacza: gdy rower straci zasilanie na początku, CANable pozwala silnikowi się uruchomić,
@@ -296,6 +306,3 @@ Jeden przycisk **„Zapisz na rowerze”** wysyła tylko to, co się zmieniło, 
 
 Przyciski „Wyślij tylko … (do wyłączenia)” są już tylko w widoku zaawansowanym (test do wyłączenia roweru).
 
-### 1.0.45
-
-Dopych w metrach; jeden suwak „Pełna asysta przy nacisku (kg)” na poziom. Usunięto „Twoja siła”.
