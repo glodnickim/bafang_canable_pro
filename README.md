@@ -295,3 +295,7 @@ Na górze „eVistDrive Profiles” jest pasek, który zawsze mówi, w jakim sta
 Jeden przycisk **„Zapisz na rowerze”** wysyła tylko to, co się zmieniło, zapisuje na stałe w sterowniku, odczytuje z powrotem i porównuje. Potem pasek pokazuje na zielono „Zapisano na stałe i sprawdzono odczytem (godzina)” albo na czerwono, co się nie udało. „Cofnij zmiany” wraca do odczytu bez wysyłania. Przy zamykaniu strony z niezapisanymi zmianami przeglądarka ostrzega.
 
 Przyciski „Wyślij tylko … (do wyłączenia)” są już tylko w widoku zaawansowanym (test do wyłączenia roweru).
+
+### 1.0.45
+
+Dopych w metrach; jeden suwak „Pełna asysta przy nacisku (kg)” na poziom. Usunięto „Twoja siła”.

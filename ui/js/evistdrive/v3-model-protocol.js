@@ -204,7 +204,7 @@ export function validateRider(rider) {
     const errors = [];
     const intIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
     const strengthMax = rider?.strengthWide ? RIDER_LIMITS.strengthMax : RIDER_LIMITS.strengthMaxOld;
-    if (!intIn(rider?.riderStrengthX10kg, RIDER_LIMITS.strengthMin, strengthMax)) errors.push(rider?.strengthWide ? 'Twoja siła: ok. 10–50 kg (wartość 100..1350)' : 'Twoja siła: ok. 10–26 kg (wartość 100..600; więcej wymaga nowszego firmware)');
+    if (!intIn(rider?.riderStrengthX10kg, RIDER_LIMITS.strengthMin, strengthMax)) errors.push('Nieprawidłowa wartość odczytana z silnika');
     if (!intIn(rider?.iqMinHigh, 0, RIDER_LIMITS.iqMinMax)) errors.push('Minimum Iq przy ≥60 obr/min: 0..120');
     if (!intIn(rider?.iqMinLow, 0, Number.isInteger(rider?.iqMinHigh) ? Math.min(rider.iqMinHigh, RIDER_LIMITS.iqMinMax) : RIDER_LIMITS.iqMinMax)) errors.push('Minimum Iq przy ≤30 obr/min: 0..120, nie więcej niż przy ≥60 obr/min');
     return errors;
@@ -272,7 +272,7 @@ export function tMaxKg(cadenceRpm, t0Kg) {
 }
 
 // ---- control kg (CLU / 100) <-> physical kg ------------------------------------------------
-// The firmware never compares kilograms: "Twoja siła" (T0 x 10), the effort full scale and the Kop
+// The firmware never compares kilograms: T0 (x 10), the effort full scale and the Kop
 // full force are control load units (CLU) of the FROZEN control characteristic
 // (torque_input.h TORQUE_CTRL_*: 146 native -> 600 CLU, 1580 -> 8400). What the rider presses is
 // read from the measured kg table (TORQUE_CURVE_P*: 20 -> 3 kg, 185 -> 9.5 kg, 780 -> 20 kg,

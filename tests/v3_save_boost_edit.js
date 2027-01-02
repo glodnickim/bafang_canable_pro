@@ -149,36 +149,36 @@ mod.registerHooks({
     assert.ok(oldOptions(), 'an unconfirmed switch-off stays pending');
 
     // One unanswered CAPS read is not a motor that is too old: the rider edit and its baseline stay.
-    const edit = (value) => { m.rider.riderStrengthX10kg = value; m.revision.rider++; };
+    const edit = (value) => { m.rider.iqMinHigh = value; m.revision.rider++; };
     const lostCaps = (nth) => { const good = { ...caps }; let n = 0; hooks.discover = () => { caps = ++n === nth ? null : { ...good }; }; return () => { caps = good; hooks = {}; return n; }; };
-    await reset(); edit(350);
-    const shown = () => byId('evdV3RiderStrength');
-    const kg = (value) => Math.round(P.ctrlKgToKg(value / 10) * 2) / 2;
+    await reset(); edit(35);
+    const shown = () => byId('evdV3-iqMinHigh');
+    const kg = (value) => value;
     let restoreCaps = lostCaps(1); await panel.readModelFromBike(); restoreCaps(); panel.renderPanel();
-    assert.ok(Number(shown().value) === kg(350) && shown().disabled, 'the locked slider still shows the edit');
-    assert.equal(m.rider.riderStrengthX10kg, 350, 'the unsaved edit survives');
+    assert.ok(Number(shown().value) === kg(35) && shown().disabled, 'the locked slider still shows the edit');
+    assert.equal(m.rider.iqMinHigh, 35, 'the unsaved edit survives');
     assert.ok(m.riderBaseline && panel.pendingChanges().length > 0, 'and is still pending');
     let polls = 0, resaved = 0;
     for (let nth = 1; nth <= 4; nth++) {
-        await reset(); edit(350);
+        await reset(); edit(35);
         restoreCaps = lostCaps(nth); await panel.saveToBike(); polls = Math.max(polls, restoreCaps());
-        assert.equal(m.rider.riderStrengthX10kg, 350, `the screen keeps the saved value, lost reply ${nth}`);
+        assert.equal(m.rider.iqMinHigh, 35, `the screen keeps the saved value, lost reply ${nth}`);
         assert.ok(m.riderBaseline && panel.modelForBackup().rider, `the rider stays readable, lost reply ${nth}`);
-        await reset(); edit(350);
-        restoreCaps = lostCaps(nth); hooks.persist = () => edit(400);
+        await reset(); edit(35);
+        restoreCaps = lostCaps(nth); hooks.persist = () => edit(40);
         await panel.saveToBike(); restoreCaps();
-        assert.equal(m.rider.riderStrengthX10kg, 400, `an edit made during the save stays, lost reply ${nth}`);
+        assert.equal(m.rider.iqMinHigh, 40, `an edit made during the save stays, lost reply ${nth}`);
         // After an unread rider the next save is refused until a new read; it never sends other values.
-        if (await panel.saveToBike()) { resaved++; assert.equal(bikeRider.riderStrengthX10kg, 400, `the next save writes it, lost reply ${nth}`); }
-        else assert.ok(m.rider.riderStrengthX10kg === 400 && bikeRider.riderStrengthX10kg === 350 && panel.pendingChanges().length > 0, `refused, the edit is still pending, lost reply ${nth}`);
+        if (await panel.saveToBike()) { resaved++; assert.equal(bikeRider.iqMinHigh, 40, `the next save writes it, lost reply ${nth}`); }
+        else assert.ok(m.rider.iqMinHigh === 40 && bikeRider.iqMinHigh === 35 && panel.pendingChanges().length > 0, `refused, the edit is still pending, lost reply ${nth}`);
     }
     assert.ok(resaved >= 2, 'the next save normally works');
     assert.ok(polls >= 2, 'the lost replies really hit the save');
     // An answer without the rider bits does mean too old: preview values, nothing pending.
-    await reset(); edit(350); caps = { ...caps, caps: 0 }; await panel.readModelFromBike();
+    await reset(); edit(35); caps = { ...caps, caps: 0 }; await panel.readModelFromBike();
     assert.ok(m.riderBaseline === null && m.rider.riderStrengthX10kg === P.factoryRider().riderStrengthX10kg);
     panel.renderPanel();
-    assert.equal(Number(shown().value), kg(P.factoryRider().riderStrengthX10kg), 'a motor that is too old gets the factory preview');
+    assert.equal(Number(shown().value), kg(P.factoryRider().iqMinHigh), 'a motor that is too old gets the factory preview');
 
     // ---- panel save -----------------------------------------------------------------------
     await reset(); move(25);
@@ -261,8 +261,8 @@ mod.registerHooks({
 
     // ---- levels and rider edited during a save (they stay editable) ---------------------------
     const assist = () => control('evdV3-0-assist', 110, 'input');
-    const effort = () => control('evdV3RiderStrength', 20, 'input');
-    const screen = () => [m.levels[0].assist, m.rider.riderStrengthX10kg];
+    const effort = () => control('evdV3-iqMinLow', 20, 'input');
+    const screen = () => [m.levels[0].assist, m.rider.iqMinLow];
     const pending = () => panel.pendingChanges().join(' ');
     const edits = async (during) => { await reset(); hooks[during] = () => { assist(); effort(); }; };
     await reset(); const [wasAssist, wasEffort] = screen(); assist(); effort(); const wanted = screen();
@@ -270,7 +270,7 @@ mod.registerHooks({
     const stillPending = (name) => {
         assert.deepEqual(screen(), wanted, `${name}: on screen`);
         assert.match(pending(), /P1:/, name);
-        assert.match(pending(), /Twoja siła/, name);
+        assert.match(pending(), /Minimum przy wolnym/, name);
     };
     // Boost-only save.
     await edits('writeBoost'); move(25);
@@ -286,7 +286,7 @@ mod.registerHooks({
         assert.match(m.saveResult.text, /nie została wysłana \(poziomy, rowerzysta\)/, during);
         assert.equal(levels[0].assist, wasAssist, `${during}: not sent`);
         assert.equal(m.baseline[0].assist, wasAssist, `${during}: baseline is the bike`);
-        assert.equal(m.riderBaseline.riderStrengthX10kg, wasEffort, during);
+        assert.equal(m.riderBaseline.iqMinLow, wasEffort + 1, during);
     }
     // ... and when that save fails.
     await edits('writeBoost'); m.levels[0].carry += 1; m.rider.iqMinLow += 1; move(25);

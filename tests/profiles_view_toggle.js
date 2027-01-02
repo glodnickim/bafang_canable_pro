@@ -175,7 +175,7 @@ mod.registerHooks({
     panel.setProfilesView('advanced');
     const riderPreview = byId('evdV3Rider');
     check('advanced: retired angle LS absent before read', !byId('evdV3AngleLs'));
-    check('rider factory preview has all disabled fields', riderPreview.all((n) => n.tagName === 'INPUT').length === 3
+    check('rider factory preview has all disabled fields', riderPreview.all((n) => n.tagName === 'INPUT').length === 2
         && riderPreview.all((n) => n.tagName === 'INPUT').every((n) => n.disabled)
         && /podgląd fabryczny/i.test(riderPreview.textContent));
     panel.setProfilesView('simple');
@@ -219,16 +219,18 @@ mod.registerHooks({
     panel.renderPanel();
     check('read + connected: no banner', !byId('evdV3Banner'));
     const simple = new Set(controls());
+    check('simple hides rider strength text', !/Twoja si?a|Twojej si?y/.test(root.textContent));
+    check('simple shows full effort slider', !!byId('evdV3-0-range'));
     check('simple: shared pressure sliders', simple.has('INPUT:evdV3PressStart') && simple.has('INPUT:evdV3PressRide'));
     check('simple: link to advanced thresholds', simple.has('BUTTON:evdV3PressureToAdvanced'));
-    check('simple: no attack/release/carry/range', ![0, 1, 2, 3, 4].some((i) => ['attack', 'release', 'carry', 'range'].some((k) => byId(`evdV3-${i}-${k}`))));
+    check('simple: no attack/release/carry', ![0, 1, 2, 3, 4].some((i) => ['attack', 'release', 'carry'].some((k) => byId(`evdV3-${i}-${k}`))));
     check('simple support displays native percent', byId('evdV3-0-assist').getAttribute('aria-valuetext') === '100 %');
     check('simple: no retired angle LS control', !simple.has('INPUT:evdV3AngleLs') && !byId('evdV3AngleSimple'));
     check('simple: no rider, charts, hardware', !byId('evdV3Rider') && !byId('evdV3ChartEffort') && !byId('evdV3Hardware'));
     for (let i = 0; i < 5; i++) {
         // owner 2026-11-18: one save path — the simple view has no per-level send button
         check(`simple level ${i + 1}: mode buttons, 3 big sliders, no per-level send`, P.MODES.every((m) => simple.has(`BUTTON:${m.name}@evdV3Card-${i}`))
-            && ['assist', 'power', 'start'].every((k) => simple.has(`INPUT:evdV3-${i}-${k}@evdV3Card-${i}`))
+            && ['assist', 'power', 'start', 'range'].every((k) => simple.has(`INPUT:evdV3-${i}-${k}@evdV3Card-${i}`))
             && !simple.has(`BUTTON:evdV3WriteOne-${i}@evdV3Card-${i}`));
     }
     // shared pressure slider applies to all levels and keeps riding <= start
@@ -376,6 +378,8 @@ mod.registerHooks({
     panel._modelForTests.riderBaseline = { ...savedRider };
     panel.renderPanel();
     const advanced = new Set(controls());
+    check('advanced hides rider strength text', !/Twoja si?a|Twojej si?y/.test(root.textContent) && !byId('evdV3RiderStrength'));
+    check('advanced shows full effort slider', !!byId('evdV3-0-range'));
     const required = [
         'BUTTON:evdV3WriteRider', 'INPUT:evdV3-iqMinLow', 'INPUT:evdV3-iqMinHigh',
         'BUTTON:Fabryczne na ekranie', 'BUTTON:evdV3WritePressure', 'SELECT:evdV3ChartLevel', 'INPUT:evdV3ChartCadence', 'INPUT:evdV3ChartForce',
@@ -385,7 +389,7 @@ mod.registerHooks({
         const c = `@evdV3Card-${i}`;
         P.MODES.forEach((m) => required.push(`BUTTON:${m.name}${c}`));
         ['assist', 'attack', 'release', 'start', 'carry', 'range'].forEach((k) => required.push(`INPUT:evdV3-${i}-${k}${c}`));
-        ['Asysta', 'Narastanie', 'Opadanie', 'Kop na starcie', 'Dopych (siła, %)', 'Zakres'].forEach((l) => required.push(`INPUT:${l}, poziom ${i + 1}${c}`));
+        ['Asysta', 'Narastanie', 'Opadanie', 'Kop na starcie', 'Dopych (siła, %)', 'Pełna asysta przy nacisku (kg)'].forEach((l) => required.push(`INPUT:${l}, poziom ${i + 1}${c}`));
         required.push(`INPUT:Max Power w watach, poziom ${i + 1}${c}`, `INPUT:Moc maks.: limit sprzętu, poziom ${i + 1}${c}`, `INPUT:Max Torque w procentach, poziom ${i + 1}${c}`,
             `BUTTON:Fabryczne na ekranie${c}`, `BUTTON:Fabryczne w sterowniku${c}`, `BUTTON:evdV3WriteOne-${i}${c}`);
         const name = P.MODES[panel._modelForTests.levels[i].mode].name;
@@ -394,8 +398,8 @@ mod.registerHooks({
     const missing = required.filter((k) => !advanced.has(k));
     check(`advanced holds every action (${required.length} checked)`, missing.length === 0, JSON.stringify(missing));
     const rider = byId('evdV3Rider');
-    check('rider has three live SVG charts', rider.all((n) => n.tagName === 'SVG' && n.getAttribute('class') === 'evd-rider-chart').length === 3);
-    for (const [id, value, pathIndex] of [['evdV3RiderStrength', 15, 0], ['evdV3-iqMinLow', 20, 0], ['evdV3-iqMinHigh', 60, 0]]) {
+    check('rider has two live SVG charts', rider.all((n) => n.tagName === 'SVG' && n.getAttribute('class') === 'evd-rider-chart').length === 2);
+    for (const [id, value, pathIndex] of [['evdV3-iqMinLow', 20, 0], ['evdV3-iqMinHigh', 60, 0]]) {
         const input = byId(id);
         const chart = input.parent.parent.all((n) => n.tagName === 'SVG')[0];
         const path = chart.all((n) => n.tagName === 'PATH')[pathIndex];
@@ -688,6 +692,26 @@ mod.registerHooks({
         };
         M.baseline=null;M.riderBaseline=null;M.boostBaseline=null;M.saveResult=null;M.saving=null;
         await panel.readModelFromBike();
+        check('rider write sends requested strength', await panel.writeRider({ ...M.rider, riderStrengthX10kg: 300 }) && bike.riderStrengthX10kg === 300);
+        bike.riderStrengthX10kg = 450; M.riderBaseline.riderStrengthX10kg = 450;
+        writes = 0;
+        for (const strength of [450, 600]) {
+            M.rider.riderStrengthX10kg = strength; M.riderBaseline.riderStrengthX10kg = strength;
+            panel.renderPanel();
+            const card = byId('evdV3Card-0');
+            card.all(n => n.tagName === 'BUTTON' && n.textContent === 'Fabryczne na ekranie')[0].click();
+            const level = M.levels[0];
+            const expected = P.fullEffortKg(60, P.factoryLevels()[0], 60);
+            check(`factory range at ${strength} matches factory kg`, Math.abs(P.fullEffortKg(60, level, strength / 10) - expected) < 0.3);
+            const shown = byId('evdV3-0-range').getAttribute('aria-valuetext');
+            check(`shown kg at ${strength} matches conversion`, shown === `${String(Number(P.fullEffortKg(60, level, strength / 10).toFixed(1))).replace('.', ',')} kg`);
+        }
+        M.rider.riderStrengthX10kg = 450; M.riderBaseline.riderStrengthX10kg = 450;
+        panel.renderPanel();
+        byId('evdV3Rider').all(n => n.tagName === 'BUTTON' && n.textContent === 'Fabryczne na ekranie')[0].click();
+        check('rider factory preserves strength', M.rider.riderStrengthX10kg === 450);
+        M.rider.iqMinLow = 22; M.rider.iqMinHigh = 51;
+        M.riderWire = { flags: 0x30, tHold100ms: 5 }; panel.renderPanel();
         check('old motor options are separate read-only information', !('hardMin' in M.rider) && M.riderWire.flags===0x30 && M.rider.iqMinLow===22);
         check('read never writes, old options count as pending', writes===0 && panel.v3ModelScope().riderDirty && panel.pendingChanges().some(t=>t.includes('dawnych opcji')));
         check('old option notice explains explicit save', /W silniku są włączone dawne opcje/.test(byId('evdV3Rider').textContent) && /Zapis wyłączy/.test(byId('evdV3Rider').textContent));
@@ -698,6 +722,17 @@ mod.registerHooks({
         check('old backup keeps current values and reports ignored active options', result.loaded.includes('rowerzysta V3') && result.skipped.some(t=>t.includes('dawne opcje')) && M.rider.riderStrengthX10kg===400 && Object.keys(M.rider).length===3 && writes===2);
         const c1=panel.loadModelFromBackup({rider:{legacy:true,riderStrengthX10kg:350,lowAssistOffIq:40,lowAssistOnIq:55,effortMap:true}});
         check('C1 backup keeps strength, preserves minimums, reports skipped layout', c1.loaded.includes('rowerzysta V3') && c1.skipped.some(t=>t.includes('C1')) && M.rider.riderStrengthX10kg===350 && M.rider.iqMinLow===22 && M.rider.iqMinHigh===51 && writes===2);
+        M.baseline = P.factoryLevels(); M.riderBaseline = {...bike, riderStrengthX10kg:600};
+        const fileLevels = P.factoryLevels();
+        const restored = panel.loadModelFromBackup({ levels: fileLevels, rider: {...bike, riderStrengthX10kg:450} });
+        check('backup restores file strength and all level kilograms', restored.loaded.includes('poziomy V3') && M.rider.riderStrengthX10kg === 450 && M.levels.every((level, i) => P.fullEffortKg(60, level, M.rider.riderStrengthX10kg / 10) === P.fullEffortKg(60, fileLevels[i], 45)));
+        check('backup rider bytes are written', await panel.writeRider() && bike.riderStrengthX10kg === 450 && P.encodeRiderWrite(bike)[16] === (450 & 255) && P.encodeRiderWrite(bike)[17] === (450 >> 8));
+        const wideLevels = P.factoryLevels();
+        const wide = panel.loadModelFromBackup({ levels: wideLevels, rider: {...bike, riderStrengthX10kg:1350} });
+        check('old motor clamps file strength and reports unreachable levels', M.rider.riderStrengthX10kg === 600 && wide.skipped.some(x => x.includes('P1:')));
+        panel.loadModelFromBackup({rider:{iqMinLow:22,iqMinHigh:51}});
+        check('file without strength keeps motor strength', M.rider.riderStrengthX10kg === M.riderBaseline.riderStrengthX10kg);
+        writes = 2;
         for(const missing of [P.CAP_RIDER,P.CAP_RIDER_HOLD,P.CAP_RIDER_MAP_V2,P.CAP_SOFT_MIN,P.CAP_FULL_EFFORT_RANGE]){
             mask=P.RIDER_REQUIRED_CAPS&~missing;const before=reads;
             await panel.readModelFromBike();
