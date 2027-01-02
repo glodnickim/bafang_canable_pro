@@ -132,21 +132,11 @@ mod.registerHooks({
     assert.match(root.textContent, /do 100 % ok\. \d+,\d s/);
     assert.ok(!/NaN|undefined|Infinity/.test(root.textContent), 'no broken number on the page');
 
-    // Old rider options in the motor: one save turns them off; a failed save keeps that pending,
-    // also when the rider was edited meanwhile and the edit is then undone.
-    const oldOptions = () => panel.pendingChanges().some((x) => x.includes('dawnych opcji'));
+    // Old rider options alone do not trigger a write.
     await reset(); wire = { flags: 0x30, tHold100ms: 5 }; await panel.readModelFromBike();
-    assert.ok(oldOptions());
+    assert.equal(panel.v3ModelScope().riderDirty, false);
     assert.equal(await panel.saveToBike(), true);
-    assert.ok(!oldOptions() && panel.pendingChanges().length === 0);
-    await reset(); wire = { flags: 0x30, tHold100ms: 5 }; await panel.readModelFromBike();
-    const lowBefore = m.rider.iqMinLow;
-    hooks.refusePersist = true;
-    hooks.persist = () => { m.rider.iqMinLow = lowBefore + 1; m.revision.rider++; };
-    assert.equal(await panel.saveToBike(), false);
-    assert.equal(m.rider.iqMinLow, lowBefore + 1, 'the later edit stays on screen');
-    m.rider.iqMinLow = lowBefore;
-    assert.ok(oldOptions(), 'an unconfirmed switch-off stays pending');
+    assert.deepEqual(wire, { flags: 0x30, tHold100ms: 5 });
 
     // One unanswered CAPS read is not a motor that is too old: the rider edit and its baseline stay.
     const edit = (value) => { m.rider.iqMinHigh = value; m.revision.rider++; };

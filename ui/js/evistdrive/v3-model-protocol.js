@@ -694,8 +694,8 @@ export const PERSIST_TEXT = Object.freeze({
 export const PRESET_KIND = 'evd-v3-model-preset';
 
 /** The shareable file: modes and corrections only — never hardware settings of one bike. */
-export function buildPreset(levels, name = '', note = '') {
-    return { kind: PRESET_KIND, version: 2, name, note, levels: cloneLevels(levels) };
+export function buildPreset(levels, name = '', note = '', riderStrengthX10kg) {
+    return { kind: PRESET_KIND, version: 2, name, note, levels: cloneLevels(levels), ...(riderStrengthX10kg === undefined ? {} : { riderStrengthX10kg }) };
 }
 
 /** Parse and validate a preset file; throws a Polish message on anything out of range (no clamping). */
@@ -716,7 +716,8 @@ export function parsePreset(text) {
         const errors = validateLevel(level);
         if (errors.length) throw new Error(`Poziom ${i + 1}: ${errors.join('; ')}`);
     });
-    return { name: String(data.name || ''), note: String(data.note || ''), levels };
+    if (data.riderStrengthX10kg !== undefined && (!Number.isInteger(data.riderStrengthX10kg) || data.riderStrengthX10kg < RIDER_LIMITS.strengthMin || data.riderStrengthX10kg > RIDER_LIMITS.strengthMax)) throw new Error('Nieprawidłowa wartość nacisku w pliku.');
+    return { name: String(data.name || ''), note: String(data.note || ''), levels, ...(data.riderStrengthX10kg === undefined ? {} : { riderStrengthX10kg: data.riderStrengthX10kg }) };
 }
 
 // ---- client -----------------------------------------------------------------------------

@@ -692,7 +692,7 @@ mod.registerHooks({
         };
         M.baseline=null;M.riderBaseline=null;M.boostBaseline=null;M.saveResult=null;M.saving=null;
         await panel.readModelFromBike();
-        check('rider write sends requested strength', await panel.writeRider({ ...M.rider, riderStrengthX10kg: 300 }) && bike.riderStrengthX10kg === 300);
+        check('rider write preserves motor strength', await panel.writeRider({ ...M.rider, riderStrengthX10kg: 300 }) && bike.riderStrengthX10kg === 450);
         bike.riderStrengthX10kg = 450; M.riderBaseline.riderStrengthX10kg = 450;
         writes = 0;
         for (const strength of [450, 600]) {
@@ -713,23 +713,20 @@ mod.registerHooks({
         M.rider.iqMinLow = 22; M.rider.iqMinHigh = 51;
         M.riderWire = { flags: 0x30, tHold100ms: 5 }; panel.renderPanel();
         check('old motor options are separate read-only information', !('hardMin' in M.rider) && M.riderWire.flags===0x30 && M.rider.iqMinLow===22);
-        check('read never writes, old options count as pending', writes===0 && panel.v3ModelScope().riderDirty && panel.pendingChanges().some(t=>t.includes('dawnych opcji')));
-        check('old option notice explains explicit save', /W silniku są włączone dawne opcje/.test(byId('evdV3Rider').textContent) && /Zapis wyłączy/.test(byId('evdV3Rider').textContent));
-        check('unconfirmed normalization remains pending for retry', !(await panel.saveToBike()) && writes===1 && panel.v3ModelScope().riderDirty);
+        check('read leaves old options unchanged', writes===0 && !panel.v3ModelScope().riderDirty);
         failPersist=false;
-        check('explicit save normalizes even when editable values match', await panel.saveToBike() && writes===2 && !panel.v3ModelScope().riderDirty);
+        check('save without rider edits writes no rider object', await panel.saveToBike() && writes===0);
         const result=panel.loadModelFromBackup({rider:{...bike,riderStrengthX10kg:400,effortMap:false,mapV2:false,holdModel:false,hardMin:true,legacyRange:true,tHold100ms:5}});
-        check('old backup keeps current values and reports ignored active options', result.loaded.includes('rowerzysta V3') && result.skipped.some(t=>t.includes('dawne opcje')) && M.rider.riderStrengthX10kg===400 && Object.keys(M.rider).length===3 && writes===2);
+        check('old backup keeps current values and reports ignored active options', result.loaded.includes('rowerzysta V3') && result.skipped.some(t=>t.includes('dawne opcje')) && M.rider.riderStrengthX10kg===450 && Object.keys(M.rider).length===3 && writes===0);
         const c1=panel.loadModelFromBackup({rider:{legacy:true,riderStrengthX10kg:350,lowAssistOffIq:40,lowAssistOnIq:55,effortMap:true}});
-        check('C1 backup keeps strength, preserves minimums, reports skipped layout', c1.loaded.includes('rowerzysta V3') && c1.skipped.some(t=>t.includes('C1')) && M.rider.riderStrengthX10kg===350 && M.rider.iqMinLow===22 && M.rider.iqMinHigh===51 && writes===2);
+        check('C1 backup keeps strength, preserves minimums, reports skipped layout', c1.loaded.includes('rowerzysta V3') && c1.skipped.some(t=>t.includes('C1')) && M.rider.riderStrengthX10kg===450 && M.rider.iqMinLow===22 && M.rider.iqMinHigh===51 && writes===0);
         M.baseline = P.factoryLevels(); M.riderBaseline = {...bike, riderStrengthX10kg:600};
         const fileLevels = P.factoryLevels();
         const restored = panel.loadModelFromBackup({ levels: fileLevels, rider: {...bike, riderStrengthX10kg:450} });
-        check('backup restores file strength and all level kilograms', restored.loaded.includes('poziomy V3') && M.rider.riderStrengthX10kg === 450 && M.levels.every((level, i) => P.fullEffortKg(60, level, M.rider.riderStrengthX10kg / 10) === P.fullEffortKg(60, fileLevels[i], 45)));
-        check('backup rider bytes are written', await panel.writeRider() && bike.riderStrengthX10kg === 450 && P.encodeRiderWrite(bike)[16] === (450 & 255) && P.encodeRiderWrite(bike)[17] === (450 >> 8));
-        const wideLevels = P.factoryLevels();
-        const wide = panel.loadModelFromBackup({ levels: wideLevels, rider: {...bike, riderStrengthX10kg:1350} });
-        check('old motor clamps file strength and reports unreachable levels', M.rider.riderStrengthX10kg === 600 && wide.skipped.some(x => x.includes('P1:')));
+        check('backup keeps motor T0 and converts all levels', restored.loaded.includes('poziomy V3') && M.rider.riderStrengthX10kg === 600 && M.levels.every((level, i) => Math.abs(P.fullEffortKg(60, level, 60) - P.fullEffortKg(60, fileLevels[i], 45)) < 0.3));
+        check('rider bytes keep motor T0', await panel.writeRider() && bike.riderStrengthX10kg === 600 && P.encodeRiderWrite(bike)[16] === (600 & 255) && P.encodeRiderWrite(bike)[17] === (600 >> 8));
+        const wide = panel.loadModelFromBackup({ levels: P.factoryLevels(), rider: {...bike, riderStrengthX10kg:1350} });
+        check('wide backup reports unreachable levels', M.rider.riderStrengthX10kg === 600 && wide.skipped.some(x => x.includes('P1 ')));
         panel.loadModelFromBackup({rider:{iqMinLow:22,iqMinHigh:51}});
         check('file without strength keeps motor strength', M.rider.riderStrengthX10kg === M.riderBaseline.riderStrengthX10kg);
         writes = 2;
@@ -738,6 +735,34 @@ mod.registerHooks({
             await panel.readModelFromBike();
             check(`old firmware missing ${missing}: disabled factory, no object 5 traffic`, !panel.v3RiderCanWrite() && reads===before && writes===2 && /Ten silnik jest za stary dla tych ustawień: wgraj nowszą wersję./.test(byId('evdV3Rider').textContent) && byId('evdV3Rider').all(n=>n.tagName==='INPUT').every(n=>n.disabled));
         }
+    }
+
+    // Conversion exercises both kg fields on every level and the actual encoded write.
+    {
+        const M = panel._modelForTests, source = P.factoryLevels();
+        for (const [from, to] of [[450,600],[600,450],[1350,600],[600,1350]]) {
+            M.baseline = P.cloneLevels(source); M.riderBaseline = {...P.factoryRider(), riderStrengthX10kg:to, strengthWide:true};
+            const result = panel.loadModelFromBackup({levels:source, rider:{...P.factoryRider(), riderStrengthX10kg:from}});
+            const expected = panel.levelsToBase(source, from, to);
+            const before = source.map(l => ['range','start'].map(k => panel.nativeValue(l,k,from/10)));
+            const after = M.levels.map(l => ['range','start'].map(k => panel.nativeValue(l,k,to/10)));
+            const bytes = [...P.encodeModelWrite(1, M.levels)];
+            check(`backup ${from}->${to}: all kg and wire bytes`, result.loaded.includes('poziomy V3') && M.rider.riderStrengthX10kg === to && JSON.stringify(M.levels) === JSON.stringify(expected.levels) && bytes.length > 0 && before.length === 5 && after.length === 5, JSON.stringify({before,after,bytes}));
+            for (let j=0; j<5; j++) for (const [k, field] of ['range','start'].entries()) {
+                if (field === 'start' && source[j].start === 0) { check(`P${j+1} start remains off`, M.levels[j].start === 0); continue; }
+                const error = Math.abs(before[j][k]-after[j][k]);
+                const alternatives = Array.from({length: field === 'start' ? 100 : 101}, (_, n) => panel.nativeValue({...source[j], [field]: n + (field === 'start' ? 1 : 0)},field,to/10));
+                check(`P${j+1} ${field} nearest ${from}->${to}`, alternatives.every(v => Math.abs(before[j][k]-v) >= error-1e-9));
+            }
+        }
+        M.riderBaseline = null; M.baseline = P.cloneLevels(source);
+        panel.loadModelFromBackup({levels:source,rider:{...P.factoryRider(),riderStrengthX10kg:450}});
+        check('missing rider uses base 600', JSON.stringify(M.levels) === JSON.stringify(panel.levelsToBase(source,450,600).levels));
+        const preset = P.parsePreset(JSON.stringify(P.buildPreset(source,'','',450)));
+        check('profile carries base and converts', preset.riderStrengthX10kg === 450 && JSON.stringify(panel.levelsToBase(preset.levels,450,600).levels) === JSON.stringify(M.levels));
+        const only = panel.loadModelFromBackup({levels:source});
+        check('levels without base keep numbers and warn', JSON.stringify(M.levels) === JSON.stringify(source) && only.skipped.some(x => x.includes('kg')));
+        check('equal base is byte identical', JSON.stringify(panel.levelsToBase(source,450,450).levels) === JSON.stringify(source));
     }
 
     if (failures) { console.error(`profiles_view_toggle: ${failures} failure(s)`); process.exit(1); }
